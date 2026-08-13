@@ -1,50 +1,73 @@
 # ═══════════════════════════════════════════════════
-# 基金监控 — Docker Compose
+# 基金监控 — Docker Compose（云/服务器一键部署）
 # ═══════════════════════════════════════════════════
-# 启动所有服务：  docker compose up -d
-# 仅盘中监控：   docker compose up -d monitor
-# 手动运行晚报：  docker compose run --rm watch
-# 手动运行简报：  docker compose run --rm briefing
-# 查看日志：     docker compose logs -f
+# 一键启动（Web 管理页面 + 盘中监控）：
+#   docker compose up -d --build
+#
+# 访问管理页面：  http://服务器IP:8080
+# 查看日志：      docker compose logs -f
+# 停止：          docker compose down
+# 手动晚报/简报： docker compose run --rm watch / briefing
 # ═══════════════════════════════════════════════════
 
 services:
-  # ── 盘中实时监控（前台运行，自动退出） ─────────
+  # ── Web 管理服务（fund_server，端口 8080） ───────
+  server:
+    build:
+      context: ..          # 项目根目录（src/templates 在根下）
+      dockerfile: docker/Dockerfile
+    image: fund-monitor
+    container_name: fund-monitor-server
+    command: python /app/src/fund_server.py
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - AUTO_SPAWN_MONITOR=0   # monitor 是独立容器，server 不再自动拉起
+      - TZ=Asia/Shanghai       # 北京时间（交易时段/交易日/推送时刻判断）
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./data/.fund_recommend_result.json:/app/.fund_recommend_result.json   # 推荐结果持久化（容器重建不丢）
+      - ./.env:/app/.env:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ── 盘中实时监控（独立容器，与 server 共享 data 卷） ──
   monitor:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     image: fund-monitor
     container_name: fund-monitor
     command: python /app/src/fund_monitor.py
     restart: unless-stopped
-    volumes:
-      - ./data/config.json:/app/data/config.json:ro
-      - ./data/fund_list.json:/app/data/fund_list.json:ro
-      - ./.env:/app/.env:ro
+    depends_on:
+      - server
+    environment:
+      - AUTO_SPAWN_MONITOR=0
+      - TZ=Asia/Shanghai       # 北京时间（交易时段/交易日/推送时刻判断）
     env_file:
       - .env
+    volumes:
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
 
   # ── 每日晚报（一次运行，配合宿主机 cron） ─────
   watch:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     image: fund-monitor
     command: python /app/src/fund_watch.py
     profiles: ["manual"]
-    volumes:
-      - ./data/config.json:/app/data/config.json:ro
-      - ./data/fund_list.json:/app/data/fund_list.json:ro
-      - ./.env:/app/.env:ro
     env_file:
       - .env
-
-  # ── 全球简报（一次运行，配合宿主机 cron） ─────
-  briefing:
-    build: .
-    image: fund-monitor
-    command: python /app/src/global_briefing.py
-    profiles: ["manual"]
     volumes:
-      - ./data/config.json:/app/data/config.json:ro
-      - ./data/fund_list.json:/app/data/fund_list.json:ro
+      - ./data:/app/data
       - ./.env:/app/.env:ro
-    env_file:
-      - .env

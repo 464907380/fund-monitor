@@ -112,16 +112,18 @@ def _spawn_task(task_id: str) -> bool:
     script = os.path.join(_SCRIPT_DIR, script_name)
     hb_name = _task_heartbeats.get(task_id, task_id)
     try:
-        _si = subprocess.STARTUPINFO()
-        _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        _si.wShowWindow = subprocess.SW_HIDE
+        _kw = {}
+        if os.name == "nt":
+            _si = subprocess.STARTUPINFO()
+            _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            _si.wShowWindow = subprocess.SW_HIDE
+            _kw.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_si)
         proc = subprocess.Popen(
             [sys.executable, script],
             cwd=_SCRIPT_DIR,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_CONSOLE,
-            startupinfo=_si,
+            **_kw,
         )
         # 立即写心跳，不等待
         write_heartbeat(hb_name)
@@ -149,12 +151,18 @@ def _task_pid_alive(task_id: str) -> bool:
         return False
     pid = int(hb["pid"])
     try:
-        import ctypes
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        _h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if _h:
-            ctypes.windll.kernel32.CloseHandle(_h)
+        if os.name == "nt":
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            _h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if _h:
+                ctypes.windll.kernel32.CloseHandle(_h)
+                return True
+            return False
+        else:
+            os.kill(pid, 0)
             return True
+    except (OSError, ProcessLookupError, PermissionError):
         return False
     except Exception:
         return False
@@ -187,9 +195,12 @@ def _spawn_recommend() -> bool:
         return False
     _err_f = None
     try:
-        _si = subprocess.STARTUPINFO()
-        _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        _si.wShowWindow = subprocess.SW_HIDE
+        _kw = {}
+        if os.name == "nt":
+            _si = subprocess.STARTUPINFO()
+            _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            _si.wShowWindow = subprocess.SW_HIDE
+            _kw.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_si)
         # stderr 重定向到文件（不用 DEVNULL），崩溃时保留 Traceback 便于诊断
         _err_f = open(os.path.join(_PROJECT_ROOT, "recommend_err.log"), "a", encoding="utf-8")
         proc = subprocess.Popen(
@@ -198,8 +209,7 @@ def _spawn_recommend() -> bool:
             cwd=_SCRIPT_DIR,
             stdout=subprocess.DEVNULL,
             stderr=_err_f,
-            creationflags=subprocess.CREATE_NEW_CONSOLE,
-            startupinfo=_si,
+            **_kw,
         )
         # 立即写心跳，前端立刻就能看到进度
         write_heartbeat("fund_recommend", progress=0, total=0, status="启动中")
@@ -2932,10 +2942,14 @@ _MONITOR_STALE_SECONDS = 1800  # 盘中时段监控心跳超过 30 分钟未更�
 
 
 def _kill_pid(pid: int) -> None:
-    """强制结束指定进程（Windows taskkill）"""
+    """强制结束指定进程（Windows taskkill / Linux kill）"""
     try:
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                       capture_output=True, timeout=10)
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                           capture_output=True, timeout=10)
+        else:
+            import signal as _sig
+            os.kill(pid, _sig.SIGKILL)
     except Exception:
         pass
 
@@ -2948,6 +2962,9 @@ def _watch_monitor_task() -> None:
     长时间不动说明监控卡死。只查交易活跃时段（9:30-11:30, 13:00-15:00），
     避开午休/盘前盘后监控合法的长睡眠（wait_until_next_trading 不更新心跳）。
     """
+    # Docker/云部署下 monitor 是独立容器(PID 不在本容器 namespace)，不守护/拉起
+    if os.getenv("AUTO_SPAWN_MONITOR", "1") == "0":
+        return
     while True:
         time.sleep(60)
         try:
@@ -2982,8 +2999,8 @@ def main():
     # 清理上次残留的心跳（monitor 心跳保留，用于防重复启动判断）
     for _hb_name in ["fund_recommend", "fund_watch", "fund_briefing"]:
         clear_heartbeat(_hb_name)
-    # 自动启动盘中监控（若已有 monitor 进程在运行则跳过，避免多次重启 server 累积重复 monitor）
-    if not _task_pid_alive("fund_monitor"):
+    # 自动启动盘中监控（Docker/云部署下 monitor 是独立容器，用 AUTO_SPAWN_MONITOR=0 关闭）
+    if os.getenv("AUTO_SPAWN_MONITOR", "1") != "0" and not _task_pid_alive("fund_monitor"):
         _spawn_task("fund_monitor")
     # 守护盘中监控（进程消失/盘中心跳卡死自动拉起）
     threading.Thread(target=_watch_monitor_task, daemon=True).start()
@@ -3019,17 +3036,16 @@ def _check_port_and_kill(host: str, port: int) -> None:
         return  # 端口空闲
     # 端口被占，查找并杀掉所有占用进程
     try:
-        _r = _sp.run(["netstat", "-ano"], capture_output=True, text=True, timeout=10)
-        _killed = 0
-        for _line in _r.stdout.splitlines():
-            if f":{port}" in _line and "LISTENING" in _line:
-                _parts = _line.strip().split()
-                _pid = _parts[-1]
-                if _pid.isdigit():
-                    _sp.run(["taskkill", "/F", "/PID", _pid], capture_output=True, timeout=10)
-                    _killed += 1
-        if _killed:
-            log.warning("端口 %s 被 %d 个进程占用，已全部清理", port, _killed)
+        if os.name == "nt":
+            _r = _sp.run(["netstat", "-ano"], capture_output=True, text=True, timeout=10)
+            for _line in _r.stdout.splitlines():
+                if f":{port}" in _line and "LISTENING" in _line:
+                    _parts = _line.strip().split()
+                    _pid = _parts[-1]
+                    if _pid.isdigit():
+                        _sp.run(["taskkill", "/F", "/PID", _pid], capture_output=True, timeout=10)
+        else:
+            _sp.run(["fuser", "-k", f"{port}/tcp"], capture_output=True, timeout=10)
     except Exception:
         pass
 

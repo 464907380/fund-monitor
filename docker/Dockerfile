@@ -1,38 +1,31 @@
 # ═══════════════════════════════════════════════════
-# 基金监控系统 — Docker 镜像
-# ═══════════════════════════════════════════════════
-# 构建：  docker build -t fund-monitor .
-#
-# 运行盘中监控（前台，9:30~15:00 自动轮询）：
-#   docker run -d --restart=always --name fund-monitor \
-#     -v ./config.json:/app/data/config.json \
-#     -v ./fund_list.json:/app/data/fund_list.json \
-#     -v ./.env:/app/.env \
-#     -v ./data:/app/data \
-#     fund-monitor python /app/src/fund_monitor.py
-#
-# 运行一次晚报/简报（可配合宿主机 cron）：
-#   docker run --rm fund-monitor python /app/src/fund_watch.py
-#   docker run --rm fund-monitor python /app/src/global_briefing.py
+# 基金监控系统 — Docker 镜像（Web 服务 + 盘中监控）
+# 纯 Python 标准库，无第三方依赖。
+# 数据/配置通过 volume 挂载到 /app/data（config.json、fund_list.json、缓存、日志）
+# 密钥通过 .env 挂载到 /app/.env（QQ_EMAIL/QQ_MAIL_AUTH/WECHAT_WEBHOOK）
 # ═══════════════════════════════════════════════════
 
 FROM python:3.12-slim
 
-RUN groupadd -r fundmon && useradd -r -g fundmon -d /app -s /sbin/nologin fundmon
+# 时区设为北京时间：基金监控依赖交易时段(9:30-11:30/13:00-15:00)、
+# 交易日、推送时刻等本地时间判断，容器默认 UTC 会导致盘中监控时间错乱
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone
+
+ENV TZ=Asia/Shanghai
 
 WORKDIR /app
 
-# 复制源文件
 COPY src/ src/
-# 复制配置文件/模板
-COPY data/config.json data/fund_list.json data/
 COPY templates/ templates/
-COPY .env ./
 
-# 权限
-RUN chown -R fundmon:fundmon /app
+# 数据/配置目录（由 volume 挂载；容器以 root 运行，写 volume 无权限问题）
+RUN mkdir -p /app/data
 
-USER fundmon
+EXPOSE 8080
 
-# 默认命令：打印使用说明
-CMD ["python", "-c", "print('基金监控 Docker 镜像\\n\\n使用方式:\\n  docker run --rm fund-monitor python /app/global_briefing.py\\n  docker run --rm fund-monitor python /app/fund_watch.py\\n  docker run -d fund-monitor python /app/fund_monitor.py')"]
+# 默认启动 Web 服务；其他任务用 command 覆盖：
+#   monitor:  docker run -d fund-monitor python /app/src/fund_monitor.py
+CMD ["python", "/app/src/fund_server.py"]
