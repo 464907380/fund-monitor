@@ -865,6 +865,8 @@ function showMarketTrend(idx) {
 
 // ── 大盘看板：页面加载立即拉取行情，再检测交易时间决定是否开启定时刷新 ──
 loadMarketIndices();
+// 大盘30日K线：页面加载立即渲染（非交易时段也显示最近30日；交易时段再定时刷新）
+_renderMarketKlines();
 (function _initMarketTimer() {
   fetch(API + '/api/check-trade-time?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
     if (!d.ok) return;
