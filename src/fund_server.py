@@ -1089,7 +1089,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _fgl_urls = {}
                     for sc in _fgl_codes:
                         ck = f"fgl_{sc}"
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 86400:
+                        # 财务指标季度才更新 → 缓存 30 天，避免每天点击重抓
+                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 30 * 86400:
                             continue
                         _fgl_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{sc}/displaytype/4.phtml"
                     if _fgl_urls:
@@ -1239,7 +1240,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _kl_urls = {}
                     for sc, mk in _kl_codes:
                         ck = f"kline_{sc}"
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 86400:
+                        # 日K线每天仅新增一根 → 缓存 7 天，缺几天对历史指标影响可忽略
+                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 7 * 86400:
                             continue
                         _kl_urls[(sc, mk)] = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=504"
                     if _kl_urls:
@@ -1263,7 +1265,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         cache_key = f"kline_{stock_code}"
                         cached = _f10_cache.get(cache_key)
-                        if cached and _f10_now - cached[0] < 86400:
+                        if cached and _f10_now - cached[0] < 7 * 86400:
                             kline = cached[1]
                         else:
                             try:
@@ -1301,7 +1303,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _corp_urls = {}
                     for sc in _corp_codes:
                         ck = f"corp_{sc}"
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 604800:
+                        # 公司概况几乎不变 → 缓存 30 天
+                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 30 * 86400:
                             continue
                         _corp_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{sc}.phtml"
                     if _corp_urls:
