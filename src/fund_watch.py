@@ -202,8 +202,9 @@ _STOCK_QUOTE_TTL = 60  # 秒
 
 
 def _fetch_stock_quotes_batch(sina_codes: list[str]) -> dict[str, tuple[str, float]]:
-    """批量获取个股行情（新浪一次请求多代码，40个/块），返回 {sina_code: (name, chg)}。
-    带 60s 按代码缓存：自选表多基金共享重仓股时只拉一次，且受域名限速影响小。"""
+    """批量获取个股行情，返回 {sina_code: (name, chg)}。
+    支持 A 股(sh/sz，新浪批量) 与 港股(hk，腾讯)；60s 按代码缓存。
+    自选表多基金共享重仓股时只拉一次，且受域名限速影响小。"""
     result: dict[str, tuple[str, float]] = {}
     if not sina_codes:
         return result
@@ -219,46 +220,77 @@ def _fetch_stock_quotes_batch(sina_codes: list[str]) -> dict[str, tuple[str, flo
             _miss.append(_c)
     if not _miss:
         return result
-    # 并发分块拉取（每块40只，urllib直连绕过0.3s域名限速锁；批量一次性可接受）
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _AC
-    _chunks = [_miss[i:i + 40] for i in range(0, len(_miss), 40)]
-
-    def _fetch_chunk(_chunk: list[str]) -> dict[str, tuple[str, float]]:
-        _out: dict[str, tuple[str, float]] = {}
-        _url = api_url("sina_hq_batch", codes=",".join(_chunk))
+    # 分离港股（腾讯接口）与 A 股（新浪接口）
+    _hk_codes = [c for c in _miss if c.startswith("hk")]
+    _a_codes = [c for c in _miss if not c.startswith("hk")]
+    # ── 港股：腾讯 qt.gtimg.cn（v_hkXXXX="..."，~分隔，字段1名称/3现价/4昨收）──
+    if _hk_codes:
+        _hk_url = api_url("tencent_realtime",
+                          code=",".join("hk" + c[2:] for c in _hk_codes))
         try:
-            _req = urllib.request.Request(_url, headers={
-                "Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(_req, timeout=8) as _r:
-                _text = _r.read().decode("gbk", errors="ignore")
-            for _line in _text.strip().split("\n"):
-                _m = re.search(r'hq_str_(\w+)="(.*?)"', _line)
+            _hk_req = urllib.request.Request(_hk_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(_hk_req, timeout=8) as _hk_r:
+                _hk_text = _hk_r.read().decode("gbk", errors="ignore")
+            for _line in _hk_text.strip().split(";"):
+                _m = re.search(r'v_hk(\d+)="(.*?)"', _line)
                 if not _m:
                     continue
-                _c = _m.group(1)
-                _fields = _m.group(2).split(",")
-                if len(_fields) < 4 or not _fields[2]:
+                _c = "hk" + _m.group(1)
+                _fields = _m.group(2).split("~")
+                if len(_fields) < 5:
                     continue
-                _pc = float(_fields[2])
-                _cur = float(_fields[3]) if _fields[3] else 0
+                try:
+                    _cur = float(_fields[3])
+                    _pc = float(_fields[4])
+                except ValueError:
+                    continue
                 if _pc:
-                    _out[_c] = (_fields[0], round((_cur - _pc) / _pc * 100, 2))
-        except Exception:
-            pass
-        return _out
-
-    if len(_chunks) > 1:
-        with _TPE(max_workers=min(20, len(_chunks))) as _ex:
-            _futs = {_ex.submit(_fetch_chunk, _ch): _i for _i, _ch in enumerate(_chunks)}
-            for _f in _AC(_futs):
-                for _c, _item in _f.result().items():
+                    _item = (_fields[1], round((_cur - _pc) / _pc * 100, 2))
                     _stock_quote_cache[_c] = (_now, _item)
                     result[_c] = _item
-    else:
-        for _c, _item in _fetch_chunk(_chunks[0]).items():
-            _stock_quote_cache[_c] = (_now, _item)
-            result[_c] = _item
+        except Exception:
+            pass
+    # ── A 股：新浪批量（每块40只，urllib直连绕过0.3s域名限速锁）──
+    if _a_codes:
+        _chunks = [_a_codes[i:i + 40] for i in range(0, len(_a_codes), 40)]
+
+        def _fetch_chunk(_chunk: list[str]) -> dict[str, tuple[str, float]]:
+            _out: dict[str, tuple[str, float]] = {}
+            _url = api_url("sina_hq_batch", codes=",".join(_chunk))
+            try:
+                _req = urllib.request.Request(_url, headers={
+                    "Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(_req, timeout=8) as _r:
+                    _text = _r.read().decode("gbk", errors="ignore")
+                for _line in _text.strip().split("\n"):
+                    _m = re.search(r'hq_str_(\w+)="(.*?)"', _line)
+                    if not _m:
+                        continue
+                    _c = _m.group(1)
+                    _fields = _m.group(2).split(",")
+                    if len(_fields) < 4 or not _fields[2]:
+                        continue
+                    _pc = float(_fields[2])
+                    _cur = float(_fields[3]) if _fields[3] else 0
+                    if _pc:
+                        _out[_c] = (_fields[0], round((_cur - _pc) / _pc * 100, 2))
+            except Exception:
+                pass
+            return _out
+
+        if len(_chunks) > 1:
+            with _TPE(max_workers=min(20, len(_chunks))) as _ex:
+                _futs = {_ex.submit(_fetch_chunk, _ch): _i for _i, _ch in enumerate(_chunks)}
+                for _f in _AC(_futs):
+                    for _c, _item in _f.result().items():
+                        _stock_quote_cache[_c] = (_now, _item)
+                        result[_c] = _item
+        else:
+            for _c, _item in _fetch_chunk(_chunks[0]).items():
+                _stock_quote_cache[_c] = (_now, _item)
+                result[_c] = _item
     return result
 
 
@@ -268,13 +300,14 @@ def _estimate_from_holdings(code: str) -> float | None:
         holds = _parse_holdings(code)
         if not holds:
             return None
-        # 收集所有持仓股票的 sina 代码，批量一次获取行情
+        # 收集所有持仓股票的 sina 代码，批量一次获取行情（支持港股 hk 前缀）
         sina_codes = []
         for h in holds:
             sc = h.get("c", "")
             if not sc:
                 continue
-            prefix = "sh" if h.get("m") == "sh" else "sz"
+            _mk = h.get("m", "sz")
+            prefix = "sh" if _mk == "sh" else ("hk" if _mk == "hk" else "sz")
             sina_codes.append(f"{prefix}{sc}")
         quotes = _fetch_stock_quotes_batch(sina_codes)
         total_w = 0.0
