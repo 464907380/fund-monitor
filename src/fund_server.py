@@ -496,33 +496,106 @@ def _json_response(data, status=200):
     return (status, {"Content-Type": "application/json; charset=utf-8"}, body)
 
 
-# ── 个股详情磁盘缓存（FGL财务指标/日K线/公司概况）──
-# 低频变化数据（24h/7天）落盘，避免服务重启后点击持仓重新抓取所有股票
-_F10_DISK_PATH = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.json")
+# ── 个股详情缓存（FGL财务指标/日K线/公司概况）──
+# 低频变化数据存 SQLite（fund_stock_detail_cache.db），便于后期预测系统 SQL 查询、
+# 按代码/时间筛选、扩展历史；WAL 模式支持跨进程并发读写。
+# key = f"{kind}_{code}"，表 stock_detail(code, kind, ts, data)，data 为 JSON 字符串。
+_F10_DB_PATH = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.db")
+_F10_DB_INIT = False
+
+
+def _f10_db_conn():
+    """SQLite 连接（WAL，允许跨进程并发读写）"""
+    import sqlite3
+    _conn = sqlite3.connect(_F10_DB_PATH, timeout=30, check_same_thread=False)
+    _conn.execute("PRAGMA journal_mode=WAL")
+    _conn.execute("PRAGMA synchronous=NORMAL")
+    return _conn
+
+
+def _f10_db_count() -> int:
+    try:
+        _conn = _f10_db_conn()
+        _c = _conn.execute("SELECT COUNT(*) FROM stock_detail").fetchone()[0]
+        _conn.close()
+        return _c
+    except Exception:
+        return -1
+
+
+def _f10_db_init() -> None:
+    """建表 + 旧 json 一次性迁移到 SQLite"""
+    global _F10_DB_INIT
+    if _F10_DB_INIT:
+        return
+    _F10_DB_INIT = True
+    try:
+        os.makedirs(os.path.dirname(_F10_DB_PATH), exist_ok=True)
+        _conn = _f10_db_conn()
+        _conn.execute("CREATE TABLE IF NOT EXISTS stock_detail ("
+                      "code TEXT NOT NULL, kind TEXT NOT NULL, ts REAL NOT NULL, "
+                      "data TEXT NOT NULL, PRIMARY KEY (code, kind))")
+        _conn.commit()
+        _conn.close()
+        _json_path = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.json")
+        if os.path.exists(_json_path) and _f10_db_count() == 0:
+            with open(_json_path, encoding="utf-8") as _f:
+                _old = json.load(_f)
+            if isinstance(_old, dict) and _old:
+                _rows = []
+                for _k, (_ts, _data) in _old.items():
+                    _part = _k.split("_", 1)
+                    if len(_part) == 2:
+                        _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
+                if _rows:
+                    _conn = _f10_db_conn()
+                    _conn.executemany(
+                        "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
+                    _conn.commit()
+                    _conn.close()
+    except Exception:
+        pass
 
 
 def _load_f10_disk() -> dict:
-    """读取个股详情磁盘缓存 {key: [ts, data]}，失败返回空"""
+    """读取个股详情缓存 {key: [ts, data]}（SQLite），失败返回空"""
+    _f10_db_init()
     try:
-        if os.path.exists(_F10_DISK_PATH):
-            with open(_F10_DISK_PATH, encoding="utf-8") as _f:
-                return json.load(_f)
+        _conn = _f10_db_conn()
+        _rows = _conn.execute("SELECT code, kind, ts, data FROM stock_detail").fetchall()
+        _conn.close()
+        out = {}
+        for _c, _k, _ts, _d in _rows:
+            try:
+                out[f"{_k}_{_c}"] = [_ts, json.loads(_d)]
+            except Exception:
+                pass
+        return out
     except Exception:
-        pass
-    return {}
+        return {}
 
 
 def _save_f10_disk(cache: dict) -> None:
-    """把进程内个股详情缓存合并写盘（原子替换；裁剪到最近 3000 条防膨胀）"""
+    """把进程内个股详情缓存合并写入 SQLite（upsert；DB 裁剪到最近 3000 条防膨胀）"""
+    _f10_db_init()
     try:
         if len(cache) > 3000:
-            _items = sorted(cache.items(), key=lambda kv: kv[1][0])
-            cache = dict(_items[-3000:])
-        os.makedirs(os.path.dirname(_F10_DISK_PATH), exist_ok=True)
-        _tmp = _F10_DISK_PATH + ".tmp"
-        with open(_tmp, "w", encoding="utf-8") as _f:
-            json.dump(cache, _f, ensure_ascii=False)
-        os.replace(_tmp, _F10_DISK_PATH)
+            _sorted = sorted(cache.items(), key=lambda kv: kv[1][0], reverse=True)
+            cache = dict(_sorted[:3000])
+        _rows = []
+        for _k, (_ts, _data) in cache.items():
+            _part = _k.split("_", 1)
+            if len(_part) == 2:
+                _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
+        _conn = _f10_db_conn()
+        if _rows:
+            _conn.executemany(
+                "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
+        # 裁剪：保留 ts 最大的 3000 条
+        _conn.execute("DELETE FROM stock_detail WHERE (code, kind) IN ("
+                      "SELECT code, kind FROM stock_detail ORDER BY ts DESC LIMIT -1 OFFSET 3000)")
+        _conn.commit()
+        _conn.close()
     except Exception:
         pass
 

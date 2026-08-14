@@ -51,7 +51,10 @@ data/fund_trend_cache.db
 data/fund_trend_cache.db-wal
 data/fund_trend_cache.db-shm
 
-# 个股详情磁盘缓存（FGL财务指标/日K线/公司概况，自动生成）
+# 个股详情缓存（FGL财务指标/日K线/公司概况，SQLite，自动生成）
+data/fund_stock_detail_cache.db
+data/fund_stock_detail_cache.db-wal
+data/fund_stock_detail_cache.db-shm
 data/fund_stock_detail_cache.json
 
 # 净值走势缓存迁移备份
