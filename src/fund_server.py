@@ -1167,6 +1167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         _fgl_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{sc}/displaytype/4.phtml"
                     if _fgl_urls:
+
                         def _fetch_fgl(sc):
                             try:
                                 req = _f10_ur.Request(_fgl_urls[sc], headers={"User-Agent": "Mozilla/5.0"})
@@ -1309,16 +1310,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if cf_to_profit is not None:
                             h["cashflow_to_profit"] = round(cf_to_profit, 2)
                     # ── 并行抓取：日K线 ──
-                    _kl_codes = [(h.get("c",""), h.get("m","sz")) for h in holds if h.get("c")]
+                    # 港股用新浪 A 股 K线接口查不到 → 跳过（避免每次失败重抓）
+                    _kl_codes = [(h.get("c",""), h.get("m","sz")) for h in holds if h.get("c") and h.get("m") != "hk"]
                     _kl_urls = {}
                     for sc, mk in _kl_codes:
                         ck = f"kline_{sc}"
-                        # 日K线每天仅新增一根 → 缓存 7 天；长度<1023 的旧缓存(2年)强制重抓为 4 年
+                        # 日K线每天仅新增一根 → 缓存 7 天；新股/次新股数据不足也命中，避免反复重抓
                         _kc = _f10_cache.get(ck)
-                        if _kc and _f10_now - _kc[0] < 7 * 86400 and len(_kc[1] or []) >= 1023:
+                        if _kc and _f10_now - _kc[0] < 7 * 86400 and len(_kc[1] or []) >= 2:
                             continue
                         _kl_urls[(sc, mk)] = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=1023"
                     if _kl_urls:
+
                         def _fetch_kl(item):
                             (sc, mk), url = item
                             try:
@@ -1335,11 +1338,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for h in holds:
                         stock_code = h.get("c", "")
                         market = h.get("m", "sz")
-                        if not stock_code:
+                        if not stock_code or market == "hk":
                             continue
                         cache_key = f"kline_{stock_code}"
                         cached = _f10_cache.get(cache_key)
-                        if cached and _f10_now - cached[0] < 7 * 86400 and len(cached[1] or []) >= 1023:
+                        if cached and _f10_now - cached[0] < 7 * 86400 and len(cached[1] or []) >= 2:
                             kline = cached[1]
                         else:
                             try:
@@ -1382,6 +1385,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         _corp_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{sc}.phtml"
                     if _corp_urls:
+
                         def _fetch_corp(sc):
                             try:
                                 req = _f10_ur.Request(_corp_urls[sc], headers={"User-Agent": "Mozilla/5.0"})
@@ -2716,9 +2720,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if npm: h["net_profit_margin"] = round(npm, 2)
                 for h in holds:
                     sc = h.get("c",""); mk = h.get("m","sz")
-                    if not sc: continue
+                    if not sc or mk == "hk": continue
                     ck = f"kline_{sc}"; cached = _cal_cache.get(ck)
-                    if cached and _cal_now - cached[0] < 86400 and len(cached[1] or []) >= 1023:
+                    if cached and _cal_now - cached[0] < 86400 and len(cached[1] or []) >= 2:
                         kline = cached[1]
                     else:
                         try:
