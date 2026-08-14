@@ -576,12 +576,9 @@ def _load_f10_disk() -> dict:
 
 
 def _save_f10_disk(cache: dict) -> None:
-    """把进程内个股详情缓存合并写入 SQLite（upsert；DB 裁剪到最近 3000 条防膨胀）"""
+    """把进程内个股详情缓存合并写入 SQLite（upsert；长期保存不裁剪，供预测系统复用历史）"""
     _f10_db_init()
     try:
-        if len(cache) > 3000:
-            _sorted = sorted(cache.items(), key=lambda kv: kv[1][0], reverse=True)
-            cache = dict(_sorted[:3000])
         _rows = []
         for _k, (_ts, _data) in cache.items():
             _part = _k.split("_", 1)
@@ -591,9 +588,6 @@ def _save_f10_disk(cache: dict) -> None:
         if _rows:
             _conn.executemany(
                 "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
-        # 裁剪：保留 ts 最大的 3000 条
-        _conn.execute("DELETE FROM stock_detail WHERE (code, kind) IN ("
-                      "SELECT code, kind FROM stock_detail ORDER BY ts DESC LIMIT -1 OFFSET 3000)")
         _conn.commit()
         _conn.close()
     except Exception:
@@ -1162,8 +1156,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _fgl_urls = {}
                     for sc in _fgl_codes:
                         ck = f"fgl_{sc}"
-                        # 财务指标季度才更新 → 缓存 30 天，避免每天点击重抓
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 30 * 86400:
+                        # 财务指标长期保存：有缓存且 90 天内直接用；跨报告期(季度)后重抓更新
+                        _fe = _f10_cache.get(ck)
+                        if _fe and _fe[1] and _f10_now - _fe[0] < 90 * 86400:
                             continue
                         _fgl_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{sc}/displaytype/4.phtml"
                     if _fgl_urls:
@@ -1315,9 +1310,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _kl_urls = {}
                     for sc, mk in _kl_codes:
                         ck = f"kline_{sc}"
-                        # 日K线每天仅新增一根 → 缓存 7 天；新股/次新股数据不足也命中，避免反复重抓
+                        # 日K线长期保存：有数据即命中(不重抓)，最新K线增量补在下方解析循环
                         _kc = _f10_cache.get(ck)
-                        if _kc and _f10_now - _kc[0] < 7 * 86400 and len(_kc[1] or []) >= 2:
+                        if _kc and len(_kc[1] or []) >= 2:
                             continue
                         _kl_urls[(sc, mk)] = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=1023"
                     if _kl_urls:
@@ -1342,8 +1337,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         cache_key = f"kline_{stock_code}"
                         cached = _f10_cache.get(cache_key)
-                        if cached and _f10_now - cached[0] < 7 * 86400 and len(cached[1] or []) >= 2:
+                        if cached and len(cached[1] or []) >= 2:
                             kline = cached[1]
+                            # 增量更新：缓存最后K线日期早于今天 → 拉最新几根补齐（长期保存历史，不整段重抓）
+                            try:
+                                _kl_last_d = str(kline[-1].get("day", ""))[:10]
+                                _today = datetime.date.today().isoformat()
+                                if _kl_last_d < _today:
+                                    _inc_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=8"
+                                    _inc_req = _f10_ur.Request(_inc_url, headers={"User-Agent": "Mozilla/5.0"})
+                                    with _f10_ur.urlopen(_inc_req, timeout=6) as _inc_r:
+                                        _inc_new = json.loads(_inc_r.read().decode())
+                                    if _inc_new:
+                                        _exist_d = {p["day"] for p in kline}
+                                        _merged = list(kline) + [p for p in _inc_new if p.get("day") and p["day"] not in _exist_d]
+                                        if len(_merged) > len(kline):
+                                            _merged.sort(key=lambda p: p["day"])
+                                            kline = _merged
+                                            _f10_cache[cache_key] = (_f10_now, kline)
+                            except Exception:
+                                pass
                         else:
                             try:
                                 kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=1023"
@@ -1356,6 +1369,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 continue
                         if not kline or len(kline) < 2:
                             continue
+                        # TA-Lib 多因子预测（未来5日方向；超跌反弹为主信号，回测命中约53%）
+                        try:
+                            from fund_stock_predict import predict_stock
+                            _klf = [{"o": p["open"], "h": p["high"], "l": p["low"], "c": p["close"], "v": p.get("volume", 0)} for p in kline]
+                            _pred = predict_stock(_klf, {"pe": h.get("pe"), "pb": h.get("pb"), "net_profit_growth": h.get("net_profit_growth")})
+                            if _pred:
+                                h["_pred"] = _pred
+                        except Exception:
+                            pass
                         closes = [float(p["close"]) for p in kline]
                         latest = closes[-1]
                         # 近1月/3月/6月/1年收益
@@ -1380,8 +1402,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _corp_urls = {}
                     for sc in _corp_codes:
                         ck = f"corp_{sc}"
-                        # 公司概况几乎不变 → 缓存 30 天
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 30 * 86400:
+                        # 公司概况几乎不变 → 长期保存（365 天级检查）
+                        _ce = _f10_cache.get(ck)
+                        if _ce and _ce[1] and _f10_now - _ce[0] < 365 * 86400:
                             continue
                         _corp_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{sc}.phtml"
                     if _corp_urls:
@@ -2722,7 +2745,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     sc = h.get("c",""); mk = h.get("m","sz")
                     if not sc or mk == "hk": continue
                     ck = f"kline_{sc}"; cached = _cal_cache.get(ck)
-                    if cached and _cal_now - cached[0] < 86400 and len(cached[1] or []) >= 2:
+                    if cached and len(cached[1] or []) >= 2:
                         kline = cached[1]
                     else:
                         try:

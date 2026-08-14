@@ -1,6 +1,6 @@
 ﻿# FundSelect — 基金优选
 
-Python 标准库实现的本地基金优选 Web 应用，无需外部框架依赖。
+Python 实现的本地基金优选 Web 应用（当前主体为标准库，允许按需引入第三方依赖，如 TA-Lib/pandas 等）。
 
 ---
 

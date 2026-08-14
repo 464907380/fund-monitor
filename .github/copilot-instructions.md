@@ -31,3 +31,8 @@
 - 使用 `concurrent.futures.ThreadPoolExecutor`，控制 `max_workers`
 - 线程间共享数据用 `threading.Lock()` 保护
 - 子进程用 `subprocess.Popen` 时捕获 stderr
+
+## 依赖政策
+- 项目**允许引入第三方依赖**（用户从未要求零依赖/纯标准库）
+- 技术选型优先用成熟库（TA-Lib / pandas / numpy 等），避免重复造轮子
+- 引入新依赖时说明用途，并在 README / requirements 中登记

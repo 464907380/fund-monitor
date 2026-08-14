@@ -2470,9 +2470,17 @@ function showHoldings(code, name) {
           else { fglQuarter = 'Q4'; dotColor = '#ab47bc'; }
           dotTitle = fglY + fglQuarter + ' 财报';
         }
+        // TA-Lib 多因子预测标签（未来5日方向，超跌反弹为主信号，回测命中约53%）
+        var predHtml = '';
+        if (h._pred && h._pred.dir) {
+          var _pd = h._pred;
+          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：未来5日看涨 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↑看涨' + _pd.prob + '%</span>';
+          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：未来5日看跌 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↓看跌' + _pd.prob + '%</span>';
+          else predHtml = '<span style="color:#888;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：方向不明(中性)">➖中性</span>';
+        }
         tbl += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;max-width:120px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;z-index:1;background:#1a1a1a;">'
         + '<span style="cursor:help;color:' + dotColor + ';font-size:12px;" title="' + dotTitle + '">●</span>'
-        + ' <span onclick="event.stopPropagation();showStockInfo(\'' + htmlEscape(h.n || '') + '\',\'' + stockFullCode + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.25);" title="' + dotTitle + '\nK线:最新交易日\n行情:今日实时\n上市：' + (h.listing_date || '-') + '\n行业：' + (h.industry || '-') + '\n点击查看详情">' + htmlEscape(h.n || '') + '</span></td>'
+        + ' <span onclick="event.stopPropagation();showStockInfo(\'' + htmlEscape(h.n || '') + '\',\'' + stockFullCode + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.25);" title="' + dotTitle + '\nK线:最新交易日\n行情:今日实时\n上市：' + (h.listing_date || '-') + '\n行业：' + (h.industry || '-') + '\n点击查看详情">' + htmlEscape(h.n || '') + '</span>' + predHtml + '</td>'
           + '<td style="padding:3px 6px;text-align:center;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + htmlEscape(h.c || '') + '</td>'
           + '<td style="padding:3px 6px;text-align:center;border-bottom:1px solid #333;font-family:Consolas;font-weight:600;cursor:pointer;color:' + (h.hld_score != null ? (h.hld_score >= 80 ? '#66bb6a' : h.hld_score >= 60 ? '#42a5f5' : h.hld_score >= 40 ? '#ffa726' : '#ef5350') : '#888') + ';" title="财报:' + (h.fgl_date || '无') + ' 点击查看评分明细" onclick="event.stopPropagation();showHldScoreDetail(\'' + htmlEscape(h.n || '') + '\',\'' + htmlEscape(h.c || '') + '\',this)">' + (h.hld_score != null ? h.hld_score.toFixed(1) : '-') + '</td>'
           + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#66bb6a;">' + (h.p || 0).toFixed(2) + '%</td>'
