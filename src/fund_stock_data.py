@@ -113,13 +113,17 @@ _KLINE_INC_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.
                   "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen={dl}")
 _FGL_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml"
 _CORP_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{code}.phtml"
+# 缓存有效周期（与点击持仓端阈值一致）：FGL财务指标按财报季度(90天)，概况几乎不变(365天)
+_FGL_TTL = 90 * 86400
+_CORP_TTL = 365 * 86400
 
 
 def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20, timeout: float = 6.0) -> int:
     """批量拉取个股详情（日K线/FGL财务指标/公司概况）存 SQLite，长期保存。
 
     stocks: [(code, market), ...]（market: sh/sz，港股跳过）
-    只补缺失的（有缓存跳过；已有 K 线按缓存最后日期动态增量补全到当天）。返回新增/更新的条目数。
+    按缺口动态补全：K线按缓存最后日期动态拉取根数、FGL(90天)/概况(365天)按缓存年龄
+    过期重拉，全部更新到最新 → 点击持仓时零网络直接命中。返回新增/更新的条目数。
     """
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _AC
@@ -153,8 +157,8 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
 
     _kl_inc = {c: (m, _inc_datalen(cache[f"kline_{c}"][1])) for c, m in _uniq.items()
                if f"kline_{c}" in cache}
-    _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache]
-    _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache]
+    _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache or _now - cache[f"fgl_{c}"][0] >= _FGL_TTL]
+    _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache or _now - cache[f"corp_{c}"][0] >= _CORP_TTL]
     added = 0
 
     def _get(url: str) -> str | None:

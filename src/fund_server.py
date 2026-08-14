@@ -1242,24 +1242,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             for sc, data in ex.map(_fetch_kl, _kl_urls.items()):
                                 if data:
                                     _f10_cache[f"kline_{sc}"] = (_f10_now, data)
-                    # ── 并发增量：缓存命中但最后K线日期早于今天的，一次性并发补齐最新（避免串行逐只拉）──
+                    # ── 并发增量：缓存命中但最后K线日期早于今天的，按缺口动态补齐最新（避免串行逐只拉）──
                     import datetime as _dt_inc
                     _today_str = _dt_inc.date.today().isoformat()
-                    _inc_todo: list[tuple[str, str]] = []
+
+                    def _inc_datalen(kl) -> int:
+                        """按缓存最后交易日距今天的天数估算所需根数（工作日+余量），旧缓存一次补全"""
+                        if not kl:
+                            return 8
+                        try:
+                            _last = _dt_inc.datetime.strptime(str(kl[-1].get("day", ""))[:10], "%Y-%m-%d").date()
+                            _days = (_dt_inc.date.today() - _last).days
+                            if _days <= 3:
+                                return 8
+                            return max(8, min(int(_days * 5 / 7) + 4, 1023))
+                        except Exception:
+                            return 8
+
+                    _inc_todo: list[tuple[str, str, int]] = []
                     for sc, mk in _kl_codes:
                         _ck = f"kline_{sc}"
                         _kc = _f10_cache.get(_ck)
                         if _kc and len(_kc[1] or []) >= 2:
                             try:
                                 if str(_kc[1][-1].get("day", ""))[:10] < _today_str:
-                                    _inc_todo.append((sc, mk))
+                                    _inc_todo.append((sc, mk, _inc_datalen(_kc[1])))
                             except Exception:
                                 pass
                     if _inc_todo:
                         def _fetch_inc(item):
-                            sc, mk = item
+                            sc, mk, dl = item
                             try:
-                                _u = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=8"
+                                _u = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen={dl}"
                                 _req = _f10_ur.Request(_u, headers={"User-Agent": "Mozilla/5.0"})
                                 with _f10_ur.urlopen(_req, timeout=6) as _r:
                                     return sc, json.loads(_r.read().decode())
