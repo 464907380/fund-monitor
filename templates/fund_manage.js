@@ -2470,13 +2470,13 @@ function showHoldings(code, name) {
           else { fglQuarter = 'Q4'; dotColor = '#ab47bc'; }
           dotTitle = fglY + fglQuarter + ' 财报';
         }
-        // TA-Lib 多因子预测标签（未来5日方向，超跌反弹为主信号，回测命中约53%）
+        // TA-Lib 多因子预测标签（紧凑：↑/↓ + 概率，完整说明在悬停提示）
         var predHtml = '';
         if (h._pred && h._pred.dir) {
           var _pd = h._pred;
-          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：未来5日看涨 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↑看涨' + _pd.prob + '%</span>';
-          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：未来5日看跌 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↓看跌' + _pd.prob + '%</span>';
-          else predHtml = '<span style="color:#888;font-size:11px;margin-left:4px;" title="TA-Lib多因子预测：方向不明(中性)">➖中性</span>';
+          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看涨 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↑' + _pd.prob + '%</span>';
+          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看跌 ' + _pd.prob + '%（回测命中率约53%，仅供参考）">↓' + _pd.prob + '%</span>';
+          else predHtml = '<span style="color:#888;font-size:11px;margin-left:3px;cursor:help;" title="TA-Lib多因子预测：方向不明(中性)">➖</span>';
         }
         tbl += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;max-width:120px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;z-index:1;background:#1a1a1a;">'
         + '<span style="cursor:help;color:' + dotColor + ';font-size:12px;" title="' + dotTitle + '">●</span>'
