@@ -1313,10 +1313,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _kl_urls = {}
                     for sc, mk in _kl_codes:
                         ck = f"kline_{sc}"
-                        # 日K线每天仅新增一根 → 缓存 7 天，缺几天对历史指标影响可忽略
-                        if ck in _f10_cache and _f10_now - _f10_cache[ck][0] < 7 * 86400:
+                        # 日K线每天仅新增一根 → 缓存 7 天；长度<1023 的旧缓存(2年)强制重抓为 4 年
+                        _kc = _f10_cache.get(ck)
+                        if _kc and _f10_now - _kc[0] < 7 * 86400 and len(_kc[1] or []) >= 1023:
                             continue
-                        _kl_urls[(sc, mk)] = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=504"
+                        _kl_urls[(sc, mk)] = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=1023"
                     if _kl_urls:
                         def _fetch_kl(item):
                             (sc, mk), url = item
@@ -1338,11 +1339,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         cache_key = f"kline_{stock_code}"
                         cached = _f10_cache.get(cache_key)
-                        if cached and _f10_now - cached[0] < 7 * 86400:
+                        if cached and _f10_now - cached[0] < 7 * 86400 and len(cached[1] or []) >= 1023:
                             kline = cached[1]
                         else:
                             try:
-                                kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=504"
+                                kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=1023"
                                 kl_req = _f10_ur.Request(kl_url, headers={"User-Agent": "Mozilla/5.0"})
                                 with _f10_ur.urlopen(kl_req, timeout=6) as kl_r:
                                     kl_raw = kl_r.read().decode()
@@ -2717,11 +2718,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     sc = h.get("c",""); mk = h.get("m","sz")
                     if not sc: continue
                     ck = f"kline_{sc}"; cached = _cal_cache.get(ck)
-                    if cached and _cal_now - cached[0] < 86400:
+                    if cached and _cal_now - cached[0] < 86400 and len(cached[1] or []) >= 1023:
                         kline = cached[1]
                     else:
                         try:
-                            kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=504"
+                            kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=1023"
                             kl_req = _cal_ur.Request(kl_url, headers={"User-Agent": "Mozilla/5.0"})
                             with _cal_ur.urlopen(kl_req, timeout=10) as kl_r:
                                 kline = json.loads(kl_r.read().decode())
