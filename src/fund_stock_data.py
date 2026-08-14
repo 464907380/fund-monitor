@@ -108,6 +108,8 @@ def save_stock_cache(cache: dict) -> None:
 # ── 批量预取（推荐后顺带积累）────────────────────
 _KLINE_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
               "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen=1023")
+_KLINE_INC_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                  "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen=8")
 _FGL_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml"
 _CORP_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{code}.phtml"
 
@@ -131,9 +133,10 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
             _uniq[code] = mk
     if not _uniq:
         return 0
-    # 读现有缓存，只处理缺失的
+    # 读现有缓存，只处理缺失的；已有 K 线的做增量补最新（推荐时把持仓股K线更新到今天）
     cache = load_stock_cache()
     _kl_todo = {c: m for c, m in _uniq.items() if f"kline_{c}" not in cache}
+    _kl_inc = {c: m for c, m in _uniq.items() if f"kline_{c}" in cache}
     _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache]
     _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache]
     added = 0
@@ -164,6 +167,32 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
                 if data:
                     cache[f"kline_{c}"] = [_now, data]
                     added += 1
+    # 增量 K 线：已有缓存的补最新到当天（点击持仓不再触发增量）
+    if _kl_inc:
+        def _fetch_inc(item):
+            c, m = item
+            try:
+                _req = urllib.request.Request(_KLINE_INC_TPL.format(mk=m, code=c),
+                                              headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(_req, timeout=timeout) as _r:
+                    return c, json.loads(_r.read().decode())
+            except Exception:
+                return c, None
+        with _TPE(max_workers=max_workers) as _ex:
+            _futs = {_ex.submit(_fetch_inc, i): i for i in _kl_inc.items()}
+            for _f in _AC(_futs):
+                c, new = _f.result()
+                if not new:
+                    continue
+                _old = cache.get(f"kline_{c}")
+                if not _old or not _old[1]:
+                    continue
+                _exist = {p["day"] for p in _old[1]}
+                _merged = list(_old[1]) + [p for p in new if p.get("day") and p["day"] not in _exist]
+                if len(_merged) > len(_old[1]):
+                    _merged.sort(key=lambda p: p["day"])
+                    cache[f"kline_{c}"] = [_now, _merged]
+                    added += 1
     # FGL / 概况（html，gbk）
     if _fgl_todo:
         with _TPE(max_workers=max_workers) as _ex:
@@ -183,6 +212,6 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
                     added += 1
     if added:
         save_stock_cache(cache)
-    log.info("预取个股详情: 新拉 %d 条 (K线%d/FGL%d/概况%d, 共%ds)", added,
-             len(_kl_todo), len(_fgl_todo), len(_corp_todo), len(_uniq))
+    log.info("预取个股详情: 更新 %d 条 (K线全量%d/增量%d/FGL%d/概况%d, 共%ds)", added,
+             len(_kl_todo), len(_kl_inc), len(_fgl_todo), len(_corp_todo), len(_uniq))
     return added
