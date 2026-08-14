@@ -496,102 +496,9 @@ def _json_response(data, status=200):
     return (status, {"Content-Type": "application/json; charset=utf-8"}, body)
 
 
-# ── 个股详情缓存（FGL财务指标/日K线/公司概况）──
-# 低频变化数据存 SQLite（fund_stock_detail_cache.db），便于后期预测系统 SQL 查询、
-# 按代码/时间筛选、扩展历史；WAL 模式支持跨进程并发读写。
-# key = f"{kind}_{code}"，表 stock_detail(code, kind, ts, data)，data 为 JSON 字符串。
-_F10_DB_PATH = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.db")
-_F10_DB_INIT = False
-
-
-def _f10_db_conn():
-    """SQLite 连接（WAL，允许跨进程并发读写）"""
-    import sqlite3
-    _conn = sqlite3.connect(_F10_DB_PATH, timeout=30, check_same_thread=False)
-    _conn.execute("PRAGMA journal_mode=WAL")
-    _conn.execute("PRAGMA synchronous=NORMAL")
-    return _conn
-
-
-def _f10_db_count() -> int:
-    try:
-        _conn = _f10_db_conn()
-        _c = _conn.execute("SELECT COUNT(*) FROM stock_detail").fetchone()[0]
-        _conn.close()
-        return _c
-    except Exception:
-        return -1
-
-
-def _f10_db_init() -> None:
-    """建表 + 旧 json 一次性迁移到 SQLite"""
-    global _F10_DB_INIT
-    if _F10_DB_INIT:
-        return
-    _F10_DB_INIT = True
-    try:
-        os.makedirs(os.path.dirname(_F10_DB_PATH), exist_ok=True)
-        _conn = _f10_db_conn()
-        _conn.execute("CREATE TABLE IF NOT EXISTS stock_detail ("
-                      "code TEXT NOT NULL, kind TEXT NOT NULL, ts REAL NOT NULL, "
-                      "data TEXT NOT NULL, PRIMARY KEY (code, kind))")
-        _conn.commit()
-        _conn.close()
-        _json_path = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.json")
-        if os.path.exists(_json_path) and _f10_db_count() == 0:
-            with open(_json_path, encoding="utf-8") as _f:
-                _old = json.load(_f)
-            if isinstance(_old, dict) and _old:
-                _rows = []
-                for _k, (_ts, _data) in _old.items():
-                    _part = _k.split("_", 1)
-                    if len(_part) == 2:
-                        _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
-                if _rows:
-                    _conn = _f10_db_conn()
-                    _conn.executemany(
-                        "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
-                    _conn.commit()
-                    _conn.close()
-    except Exception:
-        pass
-
-
-def _load_f10_disk() -> dict:
-    """读取个股详情缓存 {key: [ts, data]}（SQLite），失败返回空"""
-    _f10_db_init()
-    try:
-        _conn = _f10_db_conn()
-        _rows = _conn.execute("SELECT code, kind, ts, data FROM stock_detail").fetchall()
-        _conn.close()
-        out = {}
-        for _c, _k, _ts, _d in _rows:
-            try:
-                out[f"{_k}_{_c}"] = [_ts, json.loads(_d)]
-            except Exception:
-                pass
-        return out
-    except Exception:
-        return {}
-
-
-def _save_f10_disk(cache: dict) -> None:
-    """把进程内个股详情缓存合并写入 SQLite（upsert；长期保存不裁剪，供预测系统复用历史）"""
-    _f10_db_init()
-    try:
-        _rows = []
-        for _k, (_ts, _data) in cache.items():
-            _part = _k.split("_", 1)
-            if len(_part) == 2:
-                _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
-        _conn = _f10_db_conn()
-        if _rows:
-            _conn.executemany(
-                "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
-        _conn.commit()
-        _conn.close()
-    except Exception:
-        pass
+# 个股详情缓存（FGL财务指标/日K线/公司概况）存储逻辑在 fund_stock_data 共享模块，
+# fund_server 与 fund_recommend 共用（点击持仓读取 + 推荐后顺带预取积累）
+from fund_stock_data import load_stock_cache as _load_f10_disk, save_stock_cache as _save_f10_disk
 
 
 def _hidden_run_kw() -> dict:
@@ -3077,6 +2984,7 @@ def _background_refresh_recommend_cache():
     except Exception:
         log.warning("启动预热失败", exc_info=True)
     # 之后每 60 秒刷新推荐表缓存
+    _last_rec_mtime = 0.0
     while True:
         time.sleep(60)
         try:
@@ -3086,8 +2994,57 @@ def _background_refresh_recommend_cache():
                 _rec_f = os.path.join(_PROJECT_ROOT, ".fund_recommend_result.json")
                 _rec_mtime = os.path.getmtime(_rec_f) if os.path.exists(_rec_f) else 0
                 _recommend_table_cache["data"] = {"html": _web_rich_recommend_table(_saved), "mtime": _rec_mtime, "time": time.time()}
+                # 推荐结果更新（新一次推荐完成）→ 后台顺带预取持仓股详情（K线/FGL/概况）
+                if _rec_mtime != _last_rec_mtime:
+                    _last_rec_mtime = _rec_mtime
+                    _trigger_holdings_prefetch()
         except Exception:
             pass
+
+
+# ── 推荐后顺带积累持仓股详情（K线/FGL/概况）→ 点击持仓秒开 + 预测数据积累 ──
+_prefetch_running = False
+_prefetch_last_rec_mtime: float = 0.0
+
+
+def _trigger_holdings_prefetch() -> None:
+    """推荐结果更新后，后台顺带批量拉取结果基金持仓股详情（长期保存+增量）。
+    只补缺失的（已有缓存跳过），首次较慢、后续增量快；daemon 不阻塞主流程。"""
+    global _prefetch_running, _prefetch_last_rec_mtime
+    if _prefetch_running:
+        return
+    _rec_file = os.path.join(_PROJECT_ROOT, ".fund_recommend_result.json")
+    try:
+        _mtime = os.path.getmtime(_rec_file) if os.path.exists(_rec_file) else 0
+    except Exception:
+        return
+    if _mtime <= _prefetch_last_rec_mtime:
+        return
+    _prefetch_last_rec_mtime = _mtime
+    _prefetch_running = True
+
+    def _run() -> None:
+        try:
+            from fund_stock_data import prefetch_stock_details
+            from fund_watch import _parse_holdings
+            from fund_render import _load_saved_recommend_data
+            _stocks: list[tuple[str, str]] = []
+            for _r in (_load_saved_recommend_data() or [])[:400]:
+                try:
+                    for _h in (_parse_holdings(_r.get("code", "")) or []):
+                        if _h.get("c") and _h.get("m") in ("sh", "sz"):
+                            _stocks.append((_h["c"], _h["m"]))
+                except Exception:
+                    pass
+            if _stocks:
+                prefetch_stock_details(_stocks, max_workers=15)
+        except Exception:
+            pass
+        finally:
+            global _prefetch_running
+            _prefetch_running = False
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 _MONITOR_STALE_SECONDS = 1800  # 盘中时段监控心跳超过 30 分钟未更新 → 判定卡死

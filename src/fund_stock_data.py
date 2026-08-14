@@ -1,0 +1,188 @@
+﻿# -*- coding: utf-8 -*-
+"""持仓个股详情数据（日K线/财务指标FGL/公司概况）的 SQLite 存储 + 批量预取。
+
+- 长期保存（不裁剪），增量更新：K线每天补最新、FGL跨报告期、概况长期
+- 供 fund_server（点击持仓）与 fund_recommend（推荐后顺带积累）共用
+- 预取把"点击持仓需要的数据"提前拉好存库 → 点击时直接命中，秒开
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+from fund_utils import HISTORY_DIR, log
+
+# ── SQLite 存储 ──────────────────────────────
+_F10_DB_PATH = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.db")
+_F10_DB_INIT = False
+
+
+def _db_conn():
+    """SQLite 连接（WAL，允许跨进程并发读写）"""
+    import sqlite3
+    _conn = sqlite3.connect(_F10_DB_PATH, timeout=30, check_same_thread=False)
+    _conn.execute("PRAGMA journal_mode=WAL")
+    _conn.execute("PRAGMA synchronous=NORMAL")
+    return _conn
+
+
+def _db_init() -> None:
+    """建表 + 旧 json 一次性迁移到 SQLite"""
+    global _F10_DB_INIT
+    if _F10_DB_INIT:
+        return
+    _F10_DB_INIT = True
+    try:
+        os.makedirs(os.path.dirname(_F10_DB_PATH), exist_ok=True)
+        _conn = _db_conn()
+        _conn.execute("CREATE TABLE IF NOT EXISTS stock_detail ("
+                      "code TEXT NOT NULL, kind TEXT NOT NULL, ts REAL NOT NULL, "
+                      "data TEXT NOT NULL, PRIMARY KEY (code, kind))")
+        _conn.commit()
+        _conn.close()
+        _json_path = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.json")
+        if os.path.exists(_json_path):
+            try:
+                _c = _db_conn()
+                _cnt = _c.execute("SELECT COUNT(*) FROM stock_detail").fetchone()[0]
+                _c.close()
+            except Exception:
+                _cnt = -1
+            if _cnt == 0:
+                with open(_json_path, encoding="utf-8") as _f:
+                    _old = json.load(_f)
+                if isinstance(_old, dict) and _old:
+                    _rows = []
+                    for _k, (_ts, _data) in _old.items():
+                        _part = _k.split("_", 1)
+                        if len(_part) == 2:
+                            _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
+                    if _rows:
+                        _conn = _db_conn()
+                        _conn.executemany(
+                            "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
+                        _conn.commit()
+                        _conn.close()
+    except Exception:
+        pass
+
+
+def load_stock_cache() -> dict:
+    """读取个股详情缓存 {key: [ts, data]}（SQLite），失败返回空。key = {kind}_{code}"""
+    _db_init()
+    try:
+        _conn = _db_conn()
+        _rows = _conn.execute("SELECT code, kind, ts, data FROM stock_detail").fetchall()
+        _conn.close()
+        out = {}
+        for _c, _k, _ts, _d in _rows:
+            try:
+                out[f"{_k}_{_c}"] = [_ts, json.loads(_d)]
+            except Exception:
+                pass
+        return out
+    except Exception:
+        return {}
+
+
+def save_stock_cache(cache: dict) -> None:
+    """把内存个股详情缓存合并写入 SQLite（upsert，长期保存不裁剪）"""
+    _db_init()
+    try:
+        _rows = []
+        for _k, (_ts, _data) in cache.items():
+            _part = _k.split("_", 1)
+            if len(_part) == 2:
+                _rows.append((_part[1], _part[0], _ts, json.dumps(_data, ensure_ascii=False)))
+        _conn = _db_conn()
+        if _rows:
+            _conn.executemany(
+                "INSERT OR REPLACE INTO stock_detail (code, kind, ts, data) VALUES (?,?,?,?)", _rows)
+        _conn.commit()
+        _conn.close()
+    except Exception:
+        pass
+
+
+# ── 批量预取（推荐后顺带积累）────────────────────
+_KLINE_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+              "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen=1023")
+_FGL_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml"
+_CORP_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{code}.phtml"
+
+
+def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20, timeout: float = 6.0) -> int:
+    """批量拉取个股详情（日K线/FGL财务指标/公司概况）存 SQLite，长期保存。
+
+    stocks: [(code, market), ...]（market: sh/sz，港股跳过）
+    只补缺失的（有缓存跳过；K线每天增量由点击持仓时处理）。返回新增/更新的条目数。
+    """
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _AC
+    _db_init()
+    if not stocks:
+        return 0
+    _now = time.time()
+    # 去重 + 去港股
+    _uniq: dict[str, str] = {}
+    for code, mk in stocks:
+        if code and mk in ("sh", "sz") and code not in _uniq:
+            _uniq[code] = mk
+    if not _uniq:
+        return 0
+    # 读现有缓存，只处理缺失的
+    cache = load_stock_cache()
+    _kl_todo = {c: m for c, m in _uniq.items() if f"kline_{c}" not in cache}
+    _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache]
+    _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache]
+    added = 0
+
+    def _get(url: str) -> str | None:
+        try:
+            _req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(_req, timeout=timeout) as _r:
+                return _r.read().decode("gbk", errors="ignore")
+        except Exception:
+            return None
+
+    # 日K线（JSON，utf-8）
+    if _kl_todo:
+        def _fetch_kl(item):
+            c, m = item
+            try:
+                _req = urllib.request.Request(_KLINE_TPL.format(mk=m, code=c),
+                                              headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(_req, timeout=timeout) as _r:
+                    return c, json.loads(_r.read().decode())
+            except Exception:
+                return c, None
+        with _TPE(max_workers=max_workers) as _ex:
+            _futs = {_ex.submit(_fetch_kl, i): i for i in _kl_todo.items()}
+            for _f in _AC(_futs):
+                c, data = _f.result()
+                if data:
+                    cache[f"kline_{c}"] = [_now, data]
+                    added += 1
+    # FGL / 概况（html，gbk）
+    if _fgl_todo:
+        with _TPE(max_workers=max_workers) as _ex:
+            _futs = {_ex.submit(lambda c: (c, _get(_FGL_TPL.format(code=c))), c): c for c in _fgl_todo}
+            for _f in _AC(_futs):
+                c, html = _f.result()
+                if html:
+                    cache[f"fgl_{c}"] = [_now, html]
+                    added += 1
+    if _corp_todo:
+        with _TPE(max_workers=max_workers) as _ex:
+            _futs = {_ex.submit(lambda c: (c, _get(_CORP_TPL.format(code=c))), c): c for c in _corp_todo}
+            for _f in _AC(_futs):
+                c, html = _f.result()
+                if html:
+                    cache[f"corp_{c}"] = [_now, html]
+                    added += 1
+    if added:
+        save_stock_cache(cache)
+    log.info("预取个股详情: 新拉 %d 条 (K线%d/FGL%d/概况%d, 共%ds)", added,
+             len(_kl_todo), len(_fgl_todo), len(_corp_todo), len(_uniq))
+    return added
