@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import time
@@ -109,7 +110,7 @@ def save_stock_cache(cache: dict) -> None:
 _KLINE_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
               "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen=1023")
 _KLINE_INC_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-                  "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen=8")
+                  "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen={dl}")
 _FGL_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml"
 _CORP_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{code}.phtml"
 
@@ -118,7 +119,7 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
     """批量拉取个股详情（日K线/FGL财务指标/公司概况）存 SQLite，长期保存。
 
     stocks: [(code, market), ...]（market: sh/sz，港股跳过）
-    只补缺失的（有缓存跳过；K线每天增量由点击持仓时处理）。返回新增/更新的条目数。
+    只补缺失的（有缓存跳过；已有 K 线按缓存最后日期动态增量补全到当天）。返回新增/更新的条目数。
     """
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _AC
@@ -136,7 +137,22 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
     # 读现有缓存，只处理缺失的；已有 K 线的做增量补最新（推荐时把持仓股K线更新到今天）
     cache = load_stock_cache()
     _kl_todo = {c: m for c, m in _uniq.items() if f"kline_{c}" not in cache}
-    _kl_inc = {c: m for c, m in _uniq.items() if f"kline_{c}" in cache}
+
+    def _inc_datalen(kl_data: list) -> int:
+        """按缓存最后交易日距今天的天数估算所需根数（工作日+余量），旧缓存一次补全"""
+        if not kl_data:
+            return 8
+        try:
+            _last = _dt.datetime.strptime(kl_data[-1].get("day", ""), "%Y-%m-%d").date()
+            _days = (_dt.date.today() - _last).days
+            if _days <= 3:
+                return 8
+            return max(8, min(int(_days * 5 / 7) + 4, 1023))
+        except Exception:
+            return 8
+
+    _kl_inc = {c: (m, _inc_datalen(cache[f"kline_{c}"][1])) for c, m in _uniq.items()
+               if f"kline_{c}" in cache}
     _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache]
     _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache]
     added = 0
@@ -167,12 +183,12 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
                 if data:
                     cache[f"kline_{c}"] = [_now, data]
                     added += 1
-    # 增量 K 线：已有缓存的补最新到当天（点击持仓不再触发增量）
+    # 增量 K 线：已有缓存的按动态根数补全到当天（点击持仓不再触发增量）
     if _kl_inc:
         def _fetch_inc(item):
-            c, m = item
+            c, (m, dl) = item
             try:
-                _req = urllib.request.Request(_KLINE_INC_TPL.format(mk=m, code=c),
+                _req = urllib.request.Request(_KLINE_INC_TPL.format(mk=m, code=c, dl=dl),
                                               headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(_req, timeout=timeout) as _r:
                     return c, json.loads(_r.read().decode())
