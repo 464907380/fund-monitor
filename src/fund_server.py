@@ -2984,7 +2984,6 @@ def _background_refresh_recommend_cache():
     except Exception:
         log.warning("启动预热失败", exc_info=True)
     # 之后每 60 秒刷新推荐表缓存
-    _last_rec_mtime = 0.0
     while True:
         time.sleep(60)
         try:
@@ -2994,57 +2993,8 @@ def _background_refresh_recommend_cache():
                 _rec_f = os.path.join(_PROJECT_ROOT, ".fund_recommend_result.json")
                 _rec_mtime = os.path.getmtime(_rec_f) if os.path.exists(_rec_f) else 0
                 _recommend_table_cache["data"] = {"html": _web_rich_recommend_table(_saved), "mtime": _rec_mtime, "time": time.time()}
-                # 推荐结果更新（新一次推荐完成）→ 后台顺带预取持仓股详情（K线/FGL/概况）
-                if _rec_mtime != _last_rec_mtime:
-                    _last_rec_mtime = _rec_mtime
-                    _trigger_holdings_prefetch()
         except Exception:
             pass
-
-
-# ── 推荐后顺带积累持仓股详情（K线/FGL/概况）→ 点击持仓秒开 + 预测数据积累 ──
-_prefetch_running = False
-_prefetch_last_rec_mtime: float = 0.0
-
-
-def _trigger_holdings_prefetch() -> None:
-    """推荐结果更新后，后台顺带批量拉取结果基金持仓股详情（长期保存+增量）。
-    只补缺失的（已有缓存跳过），首次较慢、后续增量快；daemon 不阻塞主流程。"""
-    global _prefetch_running, _prefetch_last_rec_mtime
-    if _prefetch_running:
-        return
-    _rec_file = os.path.join(_PROJECT_ROOT, ".fund_recommend_result.json")
-    try:
-        _mtime = os.path.getmtime(_rec_file) if os.path.exists(_rec_file) else 0
-    except Exception:
-        return
-    if _mtime <= _prefetch_last_rec_mtime:
-        return
-    _prefetch_last_rec_mtime = _mtime
-    _prefetch_running = True
-
-    def _run() -> None:
-        try:
-            from fund_stock_data import prefetch_stock_details
-            from fund_watch import _parse_holdings
-            from fund_render import _load_saved_recommend_data
-            _stocks: list[tuple[str, str]] = []
-            for _r in (_load_saved_recommend_data() or [])[:400]:
-                try:
-                    for _h in (_parse_holdings(_r.get("code", "")) or []):
-                        if _h.get("c") and _h.get("m") in ("sh", "sz"):
-                            _stocks.append((_h["c"], _h["m"]))
-                except Exception:
-                    pass
-            if _stocks:
-                prefetch_stock_details(_stocks, max_workers=15)
-        except Exception:
-            pass
-        finally:
-            global _prefetch_running
-            _prefetch_running = False
-
-    threading.Thread(target=_run, daemon=True).start()
 
 
 _MONITOR_STALE_SECONDS = 1800  # 盘中时段监控心跳超过 30 分钟未更新 → 判定卡死

@@ -734,6 +734,28 @@ def _filter_scored_results(results: list[dict]) -> list[dict]:
     return out
 
 
+def _prefetch_result_stocks(results: list[dict]) -> None:
+    """推荐保存后顺带预取结果基金持仓股详情（日K线/FGL财务指标/公司概况）到 SQLite。
+    长期保存+增量：只补缺失的（首次较慢、后续快）；点击持仓直接命中秒开，预测数据积累。"""
+    try:
+        from fund_stock_data import prefetch_stock_details
+        from fund_watch import _parse_holdings
+        _stocks: list[tuple[str, str]] = []
+        for _r in results:
+            try:
+                for _h in (_parse_holdings(_r.get("code", "")) or []):
+                    if _h.get("c") and _h.get("m") in ("sh", "sz"):
+                        _stocks.append((_h["c"], _h["m"]))
+            except Exception:
+                pass
+        _stocks = list(dict.fromkeys(_stocks))
+        if _stocks:
+            log.info("推荐保存完成: 顺带预取持仓股详情 %d 只股票...", len(_stocks))
+            prefetch_stock_details(_stocks, max_workers=25)
+    except Exception:
+        pass
+
+
 def _save_result(results: list[dict]) -> bool:
     """保存评分结果到文件"""
     if not results:
@@ -767,6 +789,8 @@ def _save_result(results: list[dict]) -> bool:
             os.fsync(f.fileno())
         os.replace(_tmp, _RESULT_FILE)
         print(f"\n📁 已保存 {len(results)} 只基金评分结果到 {_RESULT_FILE}")
+        # 顺带预取结果基金持仓股详情（K线/FGL/概况），长期保存 → 点击持仓秒开
+        _prefetch_result_stocks(results)
         return True
     except Exception as e:
         print(f"\n⚠️ 保存结果失败: {e}")
