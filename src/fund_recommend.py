@@ -901,6 +901,7 @@ def _score_one(code: str, name: str, limit_amount: float | None = None,
             "_trend": (lambda _n: [[_n[0]["d"], 0.0]] + [[_n[i]["d"], round((_n[i]["v"] - _n[i-1]["v"]) / _n[i-1]["v"] * 100, 2)] for i in range(1, len(_n))] if len(_n) >= 2 else None)(d.get("nav", [])[-66:]),
             "mgr": (d.get("mgr") or _get_fund_manager(code)),
             "day": day_str,
+            "_nav_src": d.get("_nav_src", "full"),
             **_win_fields,
         }
     except Exception as e:
@@ -919,16 +920,13 @@ _score_stats: dict = {
 def _score_one_timed(code: str, name: str, limit_amount: float | None = None,
                      td_map: dict | None = None) -> dict | None:
     """评分单只并记录诊断统计(耗时/缓存命中/慢基金)，返回 _score_one 结果。
-    慢基金(>3s)单独告警，便于定位是哪些基金拖慢评分。"""
-    _hit = False
-    try:
-        from fund_utils import _get_fund_trend_navs
-        _hit = len(_get_fund_trend_navs(code) or []) >= 250  # 走趋势缓存(≥250条)视为命中
-    except Exception:
-        pass
+    慢基金(>3s)单独告警，便于定位是哪些基金拖慢评分。
+    命中 = 未走全量拉取（当天缓存/复用旧缓存/跨天增量都算命中）。
+    """
     _t0 = time.time()
     _r = _score_one(code, name, limit_amount, td_map)
     _dt = time.time() - _t0
+    _hit = bool(_r and _r.get("_nav_src") in ("cache", "incremental"))
     with _score_stats_lock:
         _score_stats["total"] += 1
         if _hit:

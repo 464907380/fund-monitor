@@ -669,22 +669,40 @@ def get_scoring_data(code: str) -> dict:
                 # ① 当天缓存直接命中
                 if len(_old_navs) >= 250:
                     full_nav = _old_navs
+                    d["_nav_src"] = "cache"
             elif len(_old_navs) >= 250:
-                # ② 跨天增量更新：只拉最新 1 页，合并比旧缓存更新的净值
+                # ② 跨天增量更新：只拉最新 1 页合并；增量请求失败(限频/网络)时
+                #    直接复用旧缓存，不回退全量 38 页重拉（评分慢/90s 慢基金主因）
                 _old_last = _old_navs[-1]["d"]
-                _new_page = _fetch_nav_from_lsjz(code, max_pages=1)
-                if _new_page:
+                try:
+                    _new_page = _fetch_nav_from_lsjz(code, max_pages=1)
+                except Exception:
+                    _new_page = None
+                if not _new_page:
+                    # 增量失败 → 复用旧缓存（历史净值评分足够，缺最新 1 天影响极小）
+                    full_nav = _old_navs
+                    d["_nav_src"] = "cache"
+                else:
                     _added = [it for it in _new_page if it["d"] > _old_last]
                     if not _added:
                         # 无新增（今天净值未发布/非交易日）→ 旧缓存数据仍最新，直接复用
                         full_nav = _old_navs
+                        d["_nav_src"] = "cache"
                     elif len(_added) < 20:
                         # 正常增量合并：保持升序，滚动窗口取最近 760 条
                         full_nav = (_old_navs + _added)[-760:]
+                        d["_nav_src"] = "incremental"
+                        # 写回趋势缓存：当日重复评分直接命中当天缓存
+                        try:
+                            from fund_utils import _set_fund_trend_navs
+                            _set_fund_trend_navs(code, full_nav)
+                        except Exception:
+                            pass
                     # len(_added)>=20 → 长假后新增超过 1 页，走下方全量回退
     except Exception:
         pass
     if full_nav is None:
+        d["_nav_src"] = "full"
         # 优先 pingzhongdata（1次请求拉全量，比 LSJZ 38页快~1.5倍且数据全），截断到800条控制计算量；失败回退 LSJZ 分页
         # 评分上下文"尽力而为"：retry_max=1 + 短超时快速失败，避免晚间 pingzhongdata 不稳时每只卡 30s
         try:
