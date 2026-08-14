@@ -114,10 +114,9 @@ def _spawn_task(task_id: str) -> bool:
     try:
         _kw = {}
         if os.name == "nt":
-            _si = subprocess.STARTUPINFO()
-            _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            _si.wShowWindow = subprocess.SW_HIDE
-            _kw.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_si)
+            # 用 CREATE_NO_WINDOW：子进程完全不创建控制台窗口，杜绝黑框闪现
+            # （CREATE_NEW_CONSOLE+SW_HIDE 在部分环境隐藏失效会闪黑框）
+            _kw.update(creationflags=subprocess.CREATE_NO_WINDOW)
         proc = subprocess.Popen(
             [sys.executable, script],
             cwd=_SCRIPT_DIR,
@@ -197,10 +196,9 @@ def _spawn_recommend() -> bool:
     try:
         _kw = {}
         if os.name == "nt":
-            _si = subprocess.STARTUPINFO()
-            _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            _si.wShowWindow = subprocess.SW_HIDE
-            _kw.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_si)
+            # 用 CREATE_NO_WINDOW：子进程完全不创建控制台窗口，杜绝黑框闪现
+            # （CREATE_NEW_CONSOLE+SW_HIDE 在部分环境隐藏失效会闪黑框）
+            _kw.update(creationflags=subprocess.CREATE_NO_WINDOW)
         # stderr 重定向到文件（不用 DEVNULL），崩溃时保留 Traceback 便于诊断
         _err_f = open(os.path.join(_PROJECT_ROOT, "recommend_err.log"), "a", encoding="utf-8")
         proc = subprocess.Popen(
@@ -498,13 +496,26 @@ def _json_response(data, status=200):
     return (status, {"Content-Type": "application/json; charset=utf-8"}, body)
 
 
+def _hidden_run_kw() -> dict:
+    """Windows 下隐藏子进程控制台的 kwargs。
+
+    服务用 pythonw(GUI, 无控制台) 运行时，启动 schtasks/tasklist/netstat 等
+    console 程序会新建一个控制台窗口（黑框闪现）。加 CREATE_NO_WINDOW 彻底隐藏。
+    Linux 无此问题，返回空 dict（POSIX 不支持 creationflags）。
+    """
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 def _check_task_status(taskname: str) -> dict:
     """查询计划任务/定时器状态（支持 Windows schtasks 和 Linux systemd）"""
     # 先尝试 Windows schtasks
     try:
         r = subprocess.run(
             ["schtasks", "/query", "/tn", taskname, "/fo", "LIST", "/v"],
-            capture_output=True, text=True, timeout=get_timeout("schtasks", 10)
+            capture_output=True, text=True, timeout=get_timeout("schtasks", 10),
+            **_hidden_run_kw()
         )
         if r.returncode == 0:
             out = r.stdout
@@ -535,11 +546,11 @@ def _check_task_status(taskname: str) -> dict:
         tid = taskname.lower().replace(" ", "-")
         enabled = subprocess.run(
             ["systemctl", "is-enabled", f"{tid}.timer"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=5, **_hidden_run_kw()
         ).stdout.strip()
         active = subprocess.run(
             ["systemctl", "is-active", f"{tid}.timer"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=5, **_hidden_run_kw()
         ).stdout.strip()
         result = {
             "status": active,
@@ -552,7 +563,7 @@ def _check_task_status(taskname: str) -> dict:
         # 获取下次触发时间
         r = subprocess.run(
             ["systemctl", "show", f"{tid}.timer", "--property=NextElapseUSecRealtime"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=5, **_hidden_run_kw()
         )
         if r.returncode == 0:
             val = r.stdout.strip().split("=", 1)[-1]
@@ -2946,7 +2957,7 @@ def _kill_pid(pid: int) -> None:
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10, **_hidden_run_kw())
         else:
             import signal as _sig
             os.kill(pid, _sig.SIGKILL)
@@ -3037,13 +3048,13 @@ def _check_port_and_kill(host: str, port: int) -> None:
     # 端口被占，查找并杀掉所有占用进程
     try:
         if os.name == "nt":
-            _r = _sp.run(["netstat", "-ano"], capture_output=True, text=True, timeout=10)
+            _r = _sp.run(["netstat", "-ano"], capture_output=True, text=True, timeout=10, **_hidden_run_kw())
             for _line in _r.stdout.splitlines():
                 if f":{port}" in _line and "LISTENING" in _line:
                     _parts = _line.strip().split()
                     _pid = _parts[-1]
                     if _pid.isdigit():
-                        _sp.run(["taskkill", "/F", "/PID", _pid], capture_output=True, timeout=10)
+                        _sp.run(["taskkill", "/F", "/PID", _pid], capture_output=True, timeout=10, **_hidden_run_kw())
         else:
             _sp.run(["fuser", "-k", f"{port}/tcp"], capture_output=True, timeout=10)
     except Exception:

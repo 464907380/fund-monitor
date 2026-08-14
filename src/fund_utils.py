@@ -1535,7 +1535,8 @@ def is_heartbeat_alive(name: str, timeout: int = 1800) -> bool:
                 _os.kill(pid, 0)
             else:
                 import subprocess as _sp
-                _r = _sp.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, timeout=5)
+                _r = _sp.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, timeout=5,
+                             creationflags=_sp.CREATE_NO_WINDOW if _os.name == "nt" else 0)
                 if str(pid) not in _r.stdout:
                     _clear_hb = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".heartbeats", f"{name}.json")
                     try:
