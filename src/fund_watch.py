@@ -690,7 +690,7 @@ def get_scoring_data(code: str) -> dict:
     full_nav = None
     # 磁盘净值缓存三级策略（推荐评分 _score_one / 折线图已写入）：
     #   ① 当天缓存 → 直接命中（O(1) 本地）
-    #   ② 跨天缓存 → 增量更新：只拉最新 1 页(20条)合并新增净值，免 38 页重拉
+    #   ② 跨天缓存 → 增量更新：按缺口动态算页数拉取合并（缺多少拉多少，长假自动多拉几页）
     #   ③ 无缓存/缓存不足 → 全量拉取
     try:
         from fund_utils import _load_fund_trend_cache
@@ -704,11 +704,21 @@ def get_scoring_data(code: str) -> dict:
                     full_nav = _old_navs
                     d["_nav_src"] = "cache"
             elif len(_old_navs) >= 250:
-                # ② 跨天增量更新：只拉最新 1 页合并；增量请求失败(限频/网络)时
-                #    直接复用旧缓存，不回退全量 38 页重拉（评分慢/90s 慢基金主因）
+                # ② 跨天增量更新：按缓存缺口动态算页数拉取合并（缺口大/长假自动多拉几页，
+                #    不必全量 38 页重拉）。增量失败(限频/网络)时直接复用旧缓存，不回退全量
                 _old_last = _old_navs[-1]["d"]
+                # 按缺口动态算页数：缓存最后日期距今天的工作日估算缺口条数 → 所需页数(每页20条)
+                _inc_pages = 1
                 try:
-                    _new_page = _fetch_nav_from_lsjz(code, max_pages=1)
+                    _old_last_dt = datetime.datetime.strptime(_old_last, "%Y-%m-%d").date()
+                    _gap_days = (datetime.date.today() - _old_last_dt).days
+                    if _gap_days > 3:
+                        _need_rows = int(_gap_days * 5 / 7) + 4  # 估算工作日 + 余量
+                        _inc_pages = max(1, min((_need_rows + 19) // 20, 38))
+                except Exception:
+                    _inc_pages = 1
+                try:
+                    _new_page = _fetch_nav_from_lsjz(code, max_pages=_inc_pages)
                 except Exception:
                     _new_page = None
                 if not _new_page:
@@ -721,8 +731,8 @@ def get_scoring_data(code: str) -> dict:
                         # 无新增（今天净值未发布/非交易日）→ 旧缓存数据仍最新，直接复用
                         full_nav = _old_navs
                         d["_nav_src"] = "cache"
-                    elif len(_added) < 20:
-                        # 正常增量合并：保持升序，滚动窗口取最近 760 条
+                    elif len(_added) < _inc_pages * 20:
+                        # 正常增量合并（拉的页里有旧数据 = 缺口已补全）：保持升序，滚动窗口取最近 760 条
                         full_nav = (_old_navs + _added)[-760:]
                         d["_nav_src"] = "incremental"
                         # 写回趋势缓存：当日重复评分直接命中当天缓存
@@ -731,7 +741,7 @@ def get_scoring_data(code: str) -> dict:
                             _set_fund_trend_navs(code, full_nav)
                         except Exception:
                             pass
-                    # len(_added)>=20 → 长假后新增超过 1 页，走下方全量回退
+                    # len(_added)>=_inc_pages*20 → 缺口比估算还大(极端长假)，走下方全量回退
     except Exception:
         pass
     if full_nav is None:
