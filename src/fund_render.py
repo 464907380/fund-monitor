@@ -69,7 +69,6 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
              '<th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #333;white-space:nowrap;">代码</th>'
              '<th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #333;white-space:nowrap;">基金名</th>'
              '<th style="padding:4px 6px;text-align:center;color:#888;border-bottom:1px solid #333;white-space:nowrap;font-size:11px;">走势</th>'
-             '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;cursor:help;" title="近60日涨跌 · 超跌(跌超8%)标反弹信号：历史均值回归反弹更强（回测：跌10-20%未来60日平均+7.3%）">反弹</th>'
              '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;">涨跌</th>'
              '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;">评分</th>']
     # 动态维度列（带维度说明 title）
@@ -127,21 +126,17 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
                 _trend_html = f'<svg width="{_svg_w}" height="{_svg_h}" viewBox="0 0 {_svg_w} {_svg_h}" style="vertical-align:middle;margin-right:4px;cursor:pointer;" onclick="showTrendChart(this)" data-trend=\'{_trend_json}\' data-name=\'{_fname_html}\' data-code=\'{_fcode}\'><polyline fill="none" stroke="{_line_color}" stroke-width="1.2" points="{_poly_pts}"/><polygon fill="{_line_color}" fill-opacity="0.08" points="{_poly_pts} {_svg_w-1},{_svg_h-2} 1,{_svg_h-2}"/></svg>'
             except (ValueError, ZeroDivisionError):
                 pass
-        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;white-space:nowrap;color:#ccc;"><span onclick="showHoldings(\'' + _fcode + '\',\'' + _fname_js + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">' + _fname_html + '</span>' + _fmgr_html + _warn + '</td>')
-        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + '</td>')
-        # 超跌反弹信号列（近60日涨跌 + 超跌标记）
+        # 超跌反弹提醒图标（仅超跌基金显示：🟠 跌超8% / 🔴 跌超15%）
         _rev = reversal_signal_from_trend(r.get("_trend"))
-        _mom = _rev["mom60"]
-        if _mom is None:
-            _rev_html = '<span style="color:#555;">—</span>'
-        elif _rev["level"] == "strong":
-            _rev_html = f'<span style="color:#ff5252;font-family:Consolas;cursor:help;" title="近60日跌{_mom}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴 {_mom}%</span>'
+        _rev_badge = ""
+        if _rev["level"] == "strong":
+            _m60 = _rev["mom60"]
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴</span>'
         elif _rev["level"] == "mild":
-            _rev_html = f'<span style="color:#ffa726;font-family:Consolas;cursor:help;" title="近60日跌{_mom}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠 {_mom}%</span>'
-        else:
-            _rc = "#66bb6a" if _mom >= 0 else "#ef5350"
-            _rev_html = f'<span style="color:{_rc};font-family:Consolas;">{_mom:+.1f}%</span>'
-        parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:right;white-space:nowrap;">{_rev_html}</td>')
+            _m60 = _rev["mom60"]
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠</span>'
+        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;white-space:nowrap;color:#ccc;"><span onclick="showHoldings(\'' + _fcode + '\',\'' + _fname_js + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">' + _fname_html + '</span>' + _rev_badge + _fmgr_html + _warn + '</td>')
+        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + '</td>')
         _v = r.get("_day", "")
         _src = r.get("_td_src", "")
         _src_badge = ""
@@ -254,7 +249,6 @@ def _web_rich_recommend_table(fresh: list[dict] | None = None) -> str:
              '<thead><tr style="background:#2a2a2a;">'
              '<th style="padding:4px 6px;text-align:center;color:#888;border-bottom:1px solid #333;white-space:nowrap;">#</th>'
              '<th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #333;white-space:nowrap;">基金</th>'
-             '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;cursor:help;" title="近60日涨跌 · 超跌(跌超8%)标反弹信号：历史均值回归反弹更强（回测：跌10-20%未来60日平均+7.3%）">反弹</th>'
              '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;">涨跌</th>'
              '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;">总分</th>']
     # 动态维度列（带维度说明 title）
@@ -285,20 +279,16 @@ def _web_rich_recommend_table(fresh: list[dict] | None = None) -> str:
         _fund_code = r.get("code", "")
         _fund_mgr = str(r.get("mgr", "") or "").strip()
         _mgr_html = f' <span style="color:#666;font-size:11px;">👤 {_html.escape(_fund_mgr)}</span>' if _fund_mgr else ''
-        parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;white-space:nowrap;"><span onclick="showHoldings(\'{_fund_code}\',\'{_fund_name}\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">{_html.escape(str(r.get("n","")))}</span>{_mgr_html}{warn} <span style="color:#666;font-family:Consolas;font-size:12px;">{_fund_code}</span></td>')
-        # 超跌反弹信号列（近60日涨跌 + 超跌标记）
+        # 超跌反弹提醒图标（仅超跌基金显示）
         _rev = reversal_signal_from_trend(r.get("_trend"))
-        _mom = _rev["mom60"]
-        if _mom is None:
-            _rev_html = '<span style="color:#555;">—</span>'
-        elif _rev["level"] == "strong":
-            _rev_html = f'<span style="color:#ff5252;font-family:Consolas;cursor:help;" title="近60日跌{_mom}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴 {_mom}%</span>'
+        _rev_badge = ""
+        if _rev["level"] == "strong":
+            _m60 = _rev["mom60"]
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴</span>'
         elif _rev["level"] == "mild":
-            _rev_html = f'<span style="color:#ffa726;font-family:Consolas;cursor:help;" title="近60日跌{_mom}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠 {_mom}%</span>'
-        else:
-            _rc = "#66bb6a" if _mom >= 0 else "#ef5350"
-            _rev_html = f'<span style="color:{_rc};font-family:Consolas;">{_mom:+.1f}%</span>'
-        parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:right;white-space:nowrap;">{_rev_html}</td>')
+            _m60 = _rev["mom60"]
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠</span>'
+        parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;white-space:nowrap;"><span onclick="showHoldings(\'{_fund_code}\',\'{_fund_name}\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">{_html.escape(str(r.get("n","")))}</span>{_rev_badge}{_mgr_html}{warn} <span style="color:#666;font-family:Consolas;font-size:12px;">{_fund_code}</span></td>')
         # 涨跌（当日实时涨跌幅）
         day_raw = r.get("day", "")
         day_color = "#ef5350" if day_raw.startswith("+") else ("#66bb6a" if day_raw.startswith("-") else "#888")
