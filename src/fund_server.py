@@ -956,6 +956,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not code:
                     self._send(*_json_response({"ok": False, "error": "缺少code参数"}, 400))
                     return
+                # 基金级持仓详情缓存（60s）：重复点击秒开，不再重复解析/拉取
+                _hdc = globals().setdefault("_holdings_detail_cache", {})
+                _hd_entry = _hdc.get(code)
+                if _hd_entry and time.time() - _hd_entry[0] < 60:
+                    self._send(*_json_response({"ok": True, "code": code, "holdings": _hd_entry[1], "report": _hd_entry[2]}))
+                    return
                 from fund_watch import _parse_holdings, _parse_holdings_meta
                 from fund_utils import fetch, _retry_fetch
                 holds = _parse_holdings(code) or []
@@ -1236,6 +1242,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             for sc, data in ex.map(_fetch_kl, _kl_urls.items()):
                                 if data:
                                     _f10_cache[f"kline_{sc}"] = (_f10_now, data)
+                    # ── 并发增量：缓存命中但最后K线日期早于今天的，一次性并发补齐最新（避免串行逐只拉）──
+                    import datetime as _dt_inc
+                    _today_str = _dt_inc.date.today().isoformat()
+                    _inc_todo: list[tuple[str, str]] = []
+                    for sc, mk in _kl_codes:
+                        _ck = f"kline_{sc}"
+                        _kc = _f10_cache.get(_ck)
+                        if _kc and len(_kc[1] or []) >= 2:
+                            try:
+                                if str(_kc[1][-1].get("day", ""))[:10] < _today_str:
+                                    _inc_todo.append((sc, mk))
+                            except Exception:
+                                pass
+                    if _inc_todo:
+                        def _fetch_inc(item):
+                            sc, mk = item
+                            try:
+                                _u = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={mk}{sc}&scale=240&ma=no&datalen=8"
+                                _req = _f10_ur.Request(_u, headers={"User-Agent": "Mozilla/5.0"})
+                                with _f10_ur.urlopen(_req, timeout=6) as _r:
+                                    return sc, json.loads(_r.read().decode())
+                            except Exception:
+                                return sc, None
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as _ex:
+                            for _sc, _new in _ex.map(_fetch_inc, _inc_todo):
+                                if not _new:
+                                    continue
+                                _ck = f"kline_{_sc}"
+                                _kc = _f10_cache.get(_ck)
+                                if not _kc:
+                                    continue
+                                _exist = {p["day"] for p in _kc[1]}
+                                _merged = list(_kc[1]) + [p for p in _new if p.get("day") and p["day"] not in _exist]
+                                if len(_merged) > len(_kc[1]):
+                                    _merged.sort(key=lambda p: p["day"])
+                                    _f10_cache[_ck] = (_f10_now, _merged)
                     # 串行解析 K 线
                     for h in holds:
                         stock_code = h.get("c", "")
@@ -1246,24 +1288,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         cached = _f10_cache.get(cache_key)
                         if cached and len(cached[1] or []) >= 2:
                             kline = cached[1]
-                            # 增量更新：缓存最后K线日期早于今天 → 拉最新几根补齐（长期保存历史，不整段重抓）
-                            try:
-                                _kl_last_d = str(kline[-1].get("day", ""))[:10]
-                                _today = datetime.date.today().isoformat()
-                                if _kl_last_d < _today:
-                                    _inc_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=8"
-                                    _inc_req = _f10_ur.Request(_inc_url, headers={"User-Agent": "Mozilla/5.0"})
-                                    with _f10_ur.urlopen(_inc_req, timeout=6) as _inc_r:
-                                        _inc_new = json.loads(_inc_r.read().decode())
-                                    if _inc_new:
-                                        _exist_d = {p["day"] for p in kline}
-                                        _merged = list(kline) + [p for p in _inc_new if p.get("day") and p["day"] not in _exist_d]
-                                        if len(_merged) > len(kline):
-                                            _merged.sort(key=lambda p: p["day"])
-                                            kline = _merged
-                                            _f10_cache[cache_key] = (_f10_now, kline)
-                            except Exception:
-                                pass
                         else:
                             try:
                                 kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=1023"
@@ -1390,7 +1414,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          "v": h.get(d["key"]), "w": d["w"]}
                         for d in hld_dims
                     ]
-                # 个股详情(FGL/K线/概况)合并写盘，供下次(含服务重启后)直接命中
+                # 基金级持仓详情缓存（60s）+ 个股详情合并写盘
+                _hdc = globals().setdefault("_holdings_detail_cache", {})
+                _hdc[code] = (time.time(), holds, hld_meta)
                 _save_f10_disk(_f10_cache)
                 self._send(*_json_response({"ok": True, "code": code, "holdings": holds, "report": hld_meta}))
             except Exception as e:
@@ -2923,6 +2949,14 @@ def _background_refresh_recommend_cache():
     ③推荐表缓存(读文件渲染,快)。避免重启后首屏冷启动等 1-2 分钟。"""
     # 启动立即预热一次，不等 60s
     try:
+        # 0. 个股详情缓存(618只×K线/FGL/概况)全量载入进程内，避免首次点击持仓解析130MB卡顿
+        try:
+            _f10_cache = globals().setdefault("_f10_cache", {})
+            if not globals().get("_f10_disk_loaded"):
+                _f10_cache.update(_load_f10_disk())
+                globals()["_f10_disk_loaded"] = True
+        except Exception:
+            pass
         # 1. 磁盘缓存 → 进程内（秒级，避免首屏逐只读盘/首次下载）
         from fund_utils import _load_fund_name_index, _load_fund_trend_cache, _load_est_error
         _load_fund_name_index()
