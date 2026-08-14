@@ -496,6 +496,37 @@ def _json_response(data, status=200):
     return (status, {"Content-Type": "application/json; charset=utf-8"}, body)
 
 
+# ── 个股详情磁盘缓存（FGL财务指标/日K线/公司概况）──
+# 低频变化数据（24h/7天）落盘，避免服务重启后点击持仓重新抓取所有股票
+_F10_DISK_PATH = os.path.join(HISTORY_DIR, "data", "fund_stock_detail_cache.json")
+
+
+def _load_f10_disk() -> dict:
+    """读取个股详情磁盘缓存 {key: [ts, data]}，失败返回空"""
+    try:
+        if os.path.exists(_F10_DISK_PATH):
+            with open(_F10_DISK_PATH, encoding="utf-8") as _f:
+                return json.load(_f)
+    except Exception:
+        pass
+    return {}
+
+
+def _save_f10_disk(cache: dict) -> None:
+    """把进程内个股详情缓存合并写盘（原子替换；裁剪到最近 3000 条防膨胀）"""
+    try:
+        if len(cache) > 3000:
+            _items = sorted(cache.items(), key=lambda kv: kv[1][0])
+            cache = dict(_items[-3000:])
+        os.makedirs(os.path.dirname(_F10_DISK_PATH), exist_ok=True)
+        _tmp = _F10_DISK_PATH + ".tmp"
+        with open(_tmp, "w", encoding="utf-8") as _f:
+            json.dump(cache, _f, ensure_ascii=False)
+        os.replace(_tmp, _F10_DISK_PATH)
+    except Exception:
+        pass
+
+
 def _hidden_run_kw() -> dict:
     """Windows 下隐藏子进程控制台的 kwargs。
 
@@ -1047,6 +1078,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # 从新浪F10财务指标页获取股息率和市销率数据
                     import urllib.request as _f10_ur, re as _f10_re
                     _f10_cache = globals().setdefault("_f10_cache", {})
+                    # 首次：把磁盘缓存(FGL/K线/公司概况)载入进程内，服务重启后不重复抓
+                    if not globals().get("_f10_disk_loaded"):
+                        _f10_cache.update(_load_f10_disk())
+                        globals()["_f10_disk_loaded"] = True
                     _f10_now = time.time()
 
                     # ── 并行抓取：FGL 财务指标 ──
@@ -1061,11 +1096,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         def _fetch_fgl(sc):
                             try:
                                 req = _f10_ur.Request(_fgl_urls[sc], headers={"User-Agent": "Mozilla/5.0"})
-                                with _f10_ur.urlopen(req, timeout=10) as r:
+                                with _f10_ur.urlopen(req, timeout=6) as r:
                                     return sc, r.read().decode("gbk", errors="ignore")
                             except Exception:
                                 return sc, None
-                        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
                             for sc, html in ex.map(_fetch_fgl, _fgl_urls):
                                 if html:
                                     _f10_cache[f"fgl_{sc}"] = (_f10_now, html)
@@ -1212,11 +1247,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             (sc, mk), url = item
                             try:
                                 req = _f10_ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                                with _f10_ur.urlopen(req, timeout=10) as r:
+                                with _f10_ur.urlopen(req, timeout=6) as r:
                                     return sc, json.loads(r.read().decode())
                             except Exception:
                                 return sc, None
-                        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
                             for sc, data in ex.map(_fetch_kl, _kl_urls.items()):
                                 if data:
                                     _f10_cache[f"kline_{sc}"] = (_f10_now, data)
@@ -1234,7 +1269,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             try:
                                 kl_url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={market}{stock_code}&scale=240&ma=no&datalen=504"
                                 kl_req = _f10_ur.Request(kl_url, headers={"User-Agent": "Mozilla/5.0"})
-                                with _f10_ur.urlopen(kl_req, timeout=10) as kl_r:
+                                with _f10_ur.urlopen(kl_req, timeout=6) as kl_r:
                                     kl_raw = kl_r.read().decode()
                                 kline = json.loads(kl_raw)
                                 _f10_cache[cache_key] = (_f10_now, kline)
@@ -1273,11 +1308,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         def _fetch_corp(sc):
                             try:
                                 req = _f10_ur.Request(_corp_urls[sc], headers={"User-Agent": "Mozilla/5.0"})
-                                with _f10_ur.urlopen(req, timeout=10) as r:
+                                with _f10_ur.urlopen(req, timeout=6) as r:
                                     return sc, r.read().decode("gbk", errors="ignore")
                             except Exception:
                                 return sc, None
-                        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
                             for sc, html in ex.map(_fetch_corp, _corp_urls):
                                 if html:
                                     _f10_cache[f"corp_{sc}"] = (_f10_now, html)
@@ -1344,6 +1379,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          "v": h.get(d["key"]), "w": d["w"]}
                         for d in hld_dims
                     ]
+                # 个股详情(FGL/K线/概况)合并写盘，供下次(含服务重启后)直接命中
+                _save_f10_disk(_f10_cache)
                 self._send(*_json_response({"ok": True, "code": code, "holdings": holds, "report": hld_meta}))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
