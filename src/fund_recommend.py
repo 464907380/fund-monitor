@@ -736,7 +736,8 @@ def _filter_scored_results(results: list[dict]) -> list[dict]:
 
 def _prefetch_result_stocks(results: list[dict]) -> None:
     """推荐保存后顺带预取结果基金持仓股详情（日K线/FGL财务指标/公司概况）到 SQLite。
-    长期保存+增量：只补缺失的（首次较慢、后续快）；点击持仓直接命中秒开，预测数据积累。"""
+    长期保存+增量：只补缺失的（首次较慢、后续快）；点击持仓直接命中秒开，预测数据积累。
+    同步执行（不异步），但带进度回调 → 前端显示"预取 X/Y 条"，不再卡在"保存"阶段。"""
     try:
         from fund_stock_data import prefetch_stock_details
         from fund_watch import _parse_holdings
@@ -749,9 +750,22 @@ def _prefetch_result_stocks(results: list[dict]) -> None:
             except Exception:
                 pass
         _stocks = list(dict.fromkeys(_stocks))
-        if _stocks:
-            log.info("推荐保存完成: 顺带预取持仓股详情 %d 只股票...", len(_stocks))
-            prefetch_stock_details(_stocks, max_workers=25)
+        if not _stocks:
+            return
+        print(f"\n📦 预取持仓股数据 {len(_stocks)} 只（K线/FGL/概况 → SQLite，点击持仓秒开）...")
+        log.info("推荐保存完成: 顺带预取持仓股详情 %d 只股票...", len(_stocks))
+
+        def _on_prog(done: int, total: int) -> None:
+            try:
+                # 只更新 progress/total/phase/detail，不动 overall_pct(保持97%) → 进度条不倒退
+                update_heartbeat("fund_recommend", progress=done, total=total,
+                                 phase="预取", status="预取",
+                                 detail=f"预取持仓股 {done}/{total} 条", elapsed=_elapsed())
+            except Exception:
+                pass
+
+        prefetch_stock_details(_stocks, max_workers=25, on_progress=_on_prog)
+        print(f"✔ 持仓股数据预取完成（写 SQLite {len(_stocks)} 只）")
     except Exception:
         pass
 

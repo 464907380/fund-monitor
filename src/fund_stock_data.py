@@ -11,6 +11,7 @@ import datetime as _dt
 import json
 import os
 import time
+from typing import Callable
 
 from fund_utils import HISTORY_DIR, log
 
@@ -118,12 +119,14 @@ _FGL_TTL = 90 * 86400
 _CORP_TTL = 365 * 86400
 
 
-def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20, timeout: float = 6.0) -> int:
+def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20, timeout: float = 6.0,
+                           on_progress: Callable[[int, int], None] | None = None) -> int:
     """批量拉取个股详情（日K线/FGL财务指标/公司概况）存 SQLite，长期保存。
 
     stocks: [(code, market), ...]（market: sh/sz，港股跳过）
     按缺口动态补全：K线按缓存最后日期动态拉取根数、FGL(90天)/概况(365天)按缓存年龄
     过期重拉，全部更新到最新 → 点击持仓时零网络直接命中。返回新增/更新的条目数。
+    on_progress(done, total): 可选进度回调（done/total=已完成工作条数/总条数），用于前端进度展示。
     """
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _AC
@@ -160,6 +163,18 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
     _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache or _now - cache[f"fgl_{c}"][0] >= _FGL_TTL]
     _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache or _now - cache[f"corp_{c}"][0] >= _CORP_TTL]
     added = 0
+    # 进度计数：总工作量=各块待拉条数之和（K线全量/增量/FGL/概况）
+    _total_work = len(_kl_todo) + len(_kl_inc) + len(_fgl_todo) + len(_corp_todo)
+    _done_work = 0
+
+    def _tick() -> None:
+        nonlocal _done_work
+        _done_work += 1
+        if on_progress and (_done_work % 20 == 0 or _done_work == _total_work):
+            try:
+                on_progress(_done_work, _total_work)
+            except Exception:
+                pass
 
     def _get(url: str) -> str | None:
         try:
@@ -184,6 +199,7 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
             _futs = {_ex.submit(_fetch_kl, i): i for i in _kl_todo.items()}
             for _f in _AC(_futs):
                 c, data = _f.result()
+                _tick()
                 if data:
                     cache[f"kline_{c}"] = [_now, data]
                     added += 1
@@ -202,6 +218,7 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
             _futs = {_ex.submit(_fetch_inc, i): i for i in _kl_inc.items()}
             for _f in _AC(_futs):
                 c, new = _f.result()
+                _tick()
                 if not new:
                     continue
                 _old = cache.get(f"kline_{c}")
@@ -219,6 +236,7 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
             _futs = {_ex.submit(lambda c: (c, _get(_FGL_TPL.format(code=c))), c): c for c in _fgl_todo}
             for _f in _AC(_futs):
                 c, html = _f.result()
+                _tick()
                 if html:
                     cache[f"fgl_{c}"] = [_now, html]
                     added += 1
@@ -227,6 +245,7 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
             _futs = {_ex.submit(lambda c: (c, _get(_CORP_TPL.format(code=c))), c): c for c in _corp_todo}
             for _f in _AC(_futs):
                 c, html = _f.result()
+                _tick()
                 if html:
                     cache[f"corp_{c}"] = [_now, html]
                     added += 1

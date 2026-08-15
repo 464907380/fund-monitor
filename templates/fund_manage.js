@@ -327,7 +327,7 @@ function _resumeRecommendProgress() {
         var pct = recData.total > 0 ? Math.round(recData.progress / recData.total * 100) : 0;
         var displayPct = recData.overall_pct != null ? Math.round(recData.overall_pct) : pct;
         if (prog) prog.style.width = Math.min(displayPct, 99) + '%';
-        var phaseIcon = {'获取排行':'📥','初筛':'📊','限购':'🔒','评分':'🧮','保存':'💾','完成':'✅',
+        var phaseIcon = {'获取排行':'📥','初筛':'📊','限购':'🔒','评分':'🧮','保存':'💾','预取':'📦','完成':'✅',
                          '刷新涨跌':'📋','更新涨跌':'📋','涨跌':'📋','重新评分':'📋','检查自选基金':'📋'};
         var icon = phaseIcon[recData.phase] || '⏳';
         var statusParts = [icon];
