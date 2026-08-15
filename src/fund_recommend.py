@@ -772,6 +772,35 @@ def _prefetch_result_stocks(results: list[dict]) -> None:
         pass
 
 
+def _backfill_missing_sc_mgr(results: list[dict]) -> int:
+    """保存前补全缺失的规模/经理（搭限购详情页便车；低并发避免限频导致解析失败）。
+    返回补全的基金数。所有模式(full/refilter/rescore)保存时统一调用，避免表格"数据缺失"。"""
+    try:
+        from fund_watch import _parse_purchase_limit, _get_fund_manager, _get_fund_scale
+        _miss = [r for r in results if not r.get("mgr") or r.get("sc") is None]
+        if not _miss:
+            return 0
+        with ThreadPoolExecutor(max_workers=10) as _se:
+            list(_se.map(lambda r: _parse_purchase_limit(r["code"]), _miss))
+        _fixed = 0
+        for r in results:
+            if not r.get("mgr"):
+                _m = _get_fund_manager(r["code"])
+                if _m:
+                    r["mgr"] = _m
+                    _fixed += 1
+            if r.get("sc") is None:
+                _s = _get_fund_scale(r["code"])
+                if _s is not None:
+                    r["sc"] = _s
+                    _fixed += 1
+        if _fixed:
+            log.info("保存前补全规模/经理: %d 条 (%d 只)", _fixed, len(_miss))
+        return _fixed
+    except Exception:
+        return 0
+
+
 def _save_result(results: list[dict]) -> bool:
     """保存评分结果到文件"""
     if not results:
@@ -789,6 +818,8 @@ def _save_result(results: list[dict]) -> bool:
     except OSError:
         pass
     try:
+        # 保存前补全缺失的规模/经理（低并发避免限频解析失败，所有模式统一执行）
+        _backfill_missing_sc_mgr(results)
         data = {
             "date": datetime.date.today().isoformat(),
             "config_hash": _config_hash(),
@@ -1571,7 +1602,7 @@ def main() -> None:
 
             # 并发检查 TOP 缓冲（网络 IO 密集），串行 300 只会很慢
             _top_pool = scored[:_limit_pool_size]
-            with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_limit_check", default=50)) as _le:
+            with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_limit_check", default=15)) as _le:
                 _lfuts = {_le.submit(_check_limit_top, _c): _c for _c in _top_pool}
                 _kept: list[dict] = []
                 for _j, _lf in enumerate(as_completed(_lfuts), 1):
@@ -1597,7 +1628,7 @@ def main() -> None:
             from fund_watch import _parse_purchase_limit, _get_fund_manager, _get_fund_scale
             _miss_scmgr = [r for r in scored if not r.get("mgr") or r.get("sc") is None]
             if _miss_scmgr:
-                with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_meta", default=20)) as _se:
+                with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_meta", default=10)) as _se:
                     list(_se.map(lambda _r: _parse_purchase_limit(_r["code"]), _miss_scmgr))
                 for _r in scored:
                     if not _r.get("mgr"):
