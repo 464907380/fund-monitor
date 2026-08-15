@@ -4,8 +4,8 @@
 用 TA-Lib（业界标准，150+ 指标，C 库实现）计算因子，构建多因子方向预测：
 动量 / 反转 / 趋势 / 波动 / 量能 / 价值成长 六类因子 → 加权 → sigmoid → 看涨概率。
 
-权重经 594 只 × 4 年日K线回测调优（10.7 万样本）：20 日命中率 52.9%
-（5日51.2% / 10日51.3%），优于原 5 日口径(~50%)；有效信号为超跌反弹、
+权重经 594 只 × 4 年日K线回测调优（10.7 万样本）：预测周期 5 日，
+命中率约 51.2%（20D增强权重，优于原 5 日口径 ~50%）；有效信号为超跌反弹、
 放量(vol_ratio)、波动(atr)、资金流(mfi)、动量(macd_hist)。
 
 依赖：TA-Lib + numpy（项目允许第三方依赖）。
@@ -141,8 +141,8 @@ def compute_factors(kl: list[dict], fund: dict | None = None) -> dict:
     return f
 
 
-def predict_stock(kl: list[dict], fund: dict | None = None, horizon: int = 20) -> dict | None:
-    """个股多因子预测：返回 {dir, prob, factors}。horizon 预留（当前按 20 日方向调参）。"""
+def predict_stock(kl: list[dict], fund: dict | None = None, horizon: int = 5) -> dict | None:
+    """个股多因子预测：返回 {dir, prob, factors}。horizon 预留（当前按 5 日方向调参）。"""
     f = compute_factors(kl, fund)
     if not f:
         return None
