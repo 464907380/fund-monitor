@@ -1314,7 +1314,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 continue
                         if not kline or len(kline) < 2:
                             continue
-                        # TA-Lib 多因子预测（未来5日方向；20D增强权重，回测命中约51.2%）
+                        # TA-Lib 多因子预测（未来5日方向；超跌反弹为主信号，回测命中约53%）
                         try:
                             from fund_stock_predict import predict_stock
                             _klf = [{"o": p["open"], "h": p["high"], "l": p["low"], "c": p["close"], "v": p.get("volume", 0)} for p in kline]

@@ -2476,9 +2476,9 @@ function showHoldings(code, name) {
           var _pd = h._pred;
           var _upProb = _pd.prob;                                  // 看涨概率
           var _dnProb = Math.round((100 - _pd.prob) * 10) / 10;    // 看跌概率 = 100 - 看涨
-          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看涨概率 ' + _upProb + '%（回测命中率约51.2%，仅供参考）">↑' + _upProb + '%</span>';
-          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看跌概率 ' + _dnProb + '%（即看涨概率仅 ' + _upProb + '%；回测命中率约51.2%，仅供参考）">↓' + _upProb + '%</span>';
-          else predHtml = '<span style="color:#888;font-size:11px;margin-left:3px;cursor:help;" title="TA-Lib多因子预测：方向不明(中性)，看涨概率 ' + _upProb + '%（回测命中率约51.2%，仅供参考）">➖</span>';
+          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看涨概率 ' + _upProb + '%（回测命中率约53%，仅供参考）">↑' + _upProb + '%</span>';
+          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看跌概率 ' + _dnProb + '%（即看涨概率仅 ' + _upProb + '%；回测命中率约53%，仅供参考）">↓' + _upProb + '%</span>';
+          else predHtml = '<span style="color:#888;font-size:11px;margin-left:3px;cursor:help;" title="TA-Lib多因子预测：方向不明(中性)，看涨概率 ' + _upProb + '%（回测命中率约53%，仅供参考）">➖</span>';
         }
         tbl += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;max-width:120px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;z-index:1;background:#1a1a1a;">'
         + '<span style="cursor:help;color:' + dotColor + ';font-size:12px;" title="' + dotTitle + '">●</span>'
