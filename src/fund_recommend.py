@@ -857,12 +857,24 @@ def _print_results(results: list[dict]) -> None:
     print("💡 一键加入监控: python fund_recommend.py --add 基金代码")
 
 
+# QDII/港股/海外基金名称关键词：净值 T+2 滞后且接口慢，评分降级用缓存
+_IS_QDII_HK_KW = ("QDII", "QD", "港股", "香港", "恒生", "全球", "海外", "国际", "环球",
+                  "标普", "纳斯达克", "道琼斯", "日经", "亚太", "美国", "美元", "欧洲",
+                  "德国", "法国", "越南", "印度", "泰国", "黄金", "原油", "石油", "商品")
+
+
+def _is_qdii_or_hk(name: str) -> bool:
+    """按基金名识别 QDII/港股/海外基金（评分走 quick 降级）"""
+    return bool(name and any(k in name for k in _IS_QDII_HK_KW))
+
+
 def _score_one(code: str, name: str, limit_amount: float | None = None,
                td_map: dict | None = None) -> dict | None:
     """单只基金评分（td_map 为批量预取的当日涨跌映射，避免每只独立发多个网络请求）"""
     try:
         from fund_watch import get_scoring_data as _get, _get_fund_manager, _get_fund_scale
-        d = _get(code)
+        # QDII/港股/海外：净值滞后(T+2)且接口慢 → quick 降级（跨天缓存直接用，不拉增量）
+        d = _get(code, quick=_is_qdii_or_hk(name))
         if not d.get("n"):
             return None
         # 预热近三年净值走势到共享磁盘缓存（供前端折线图近1月/3月/6月/1年/2年/3年复用）
