@@ -1484,7 +1484,7 @@ def main() -> None:
         except Exception as _pf_exc:
             print(f"   ⚠️ 预取失败(评分兜底重试): {_pf_exc}", flush=True)
 
-        with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=50)) as executor:
+        with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=30)) as executor:
             futs = {executor.submit(_score_one_timed, c["code"], c["name"], c.get("_limit_amount"), _td_prefetch): c for c in candidates}
             for i, fut in enumerate(as_completed(futs), 1):
                 c = futs[fut]
@@ -1531,7 +1531,8 @@ def main() -> None:
         if _SKIP_LIMITED and scored:
             _t3 = time.time()
             from fund_watch import _parse_purchase_limit
-            _limit_pool_size = max(SHOW_TOP * 10, 300)  # TOP 缓冲：展示数的 10 倍，至少 300
+            # TOP 缓冲：展示数的 5 倍，至少 150（限购筛除率很低，检查过多反而拖慢）
+            _limit_pool_size = max(SHOW_TOP * 5, 150)
             _limit_dropped = 0
 
             def _check_limit_top(c: dict) -> dict:
