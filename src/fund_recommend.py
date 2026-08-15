@@ -152,8 +152,10 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dic
         # 收盘后净值未发布时优先持仓估算而非新浪昨日，避免修改筛选重跑后市场优选表
         # 出现大量"昨日"涨跌。
         _now2 = datetime.datetime.now()
-        _need_est = ((9, 30) <= (_now2.hour, _now2.minute) < (15, 0)
-                     or (is_after_market and not _today_nav_ready and is_trading_day(datetime.date.today())))
+        # 仅交易日才用持仓估算；非交易日(周末/节假日)直接走昨日/最近净值，避免误显示"估算"
+        _need_est = (is_trading_day(datetime.date.today())
+                     and ((9, 30) <= (_now2.hour, _now2.minute) < (15, 0)
+                          or (is_after_market and not _today_nav_ready)))
         if _need_est:
             try:
                 from fund_watch import _estimate_from_holdings

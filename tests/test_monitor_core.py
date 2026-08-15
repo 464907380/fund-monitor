@@ -12,8 +12,9 @@ def _make_gzjs(code: str, name: str, gszzl: str) -> str:
     return f'jsonpgz({{"fundcode":"{code}","name":"{name}","gszzl":"{gszzl}"}});'
 
 
+@patch("fund_utils.is_trading_day", return_value=True)
 @patch("fund_utils.fetch")
-def test_check_intraday_first_call(mock_fetch):
+def test_check_intraday_first_call(mock_fetch, mock_td):
     """首次调用应初始化状态，返回空警报"""
     mock_fetch.return_value = _make_gzjs("001234", "测试基金", "-0.50")
     from fund_monitor import check_intraday
@@ -24,8 +25,9 @@ def test_check_intraday_first_call(mock_fetch):
     assert state["last_td"] == -0.50
 
 
+@patch("fund_utils.is_trading_day", return_value=True)
 @patch("fund_utils.fetch")
-def test_check_intraday_drop_red(mock_fetch):
+def test_check_intraday_drop_red(mock_fetch, mock_td):
     """跌幅超过红色阈值触发急跌警报"""
     from fund_monitor import check_intraday
     state = {"first_td": 0.0, "last_td": 0.0, "name": "测试基金"}
@@ -34,8 +36,9 @@ def test_check_intraday_drop_red(mock_fetch):
     assert any("急跌" in a for a in alerts), f"应触发急跌警报，实际: {alerts}"
 
 
+@patch("fund_utils.is_trading_day", return_value=True)
 @patch("fund_utils.fetch")
-def test_check_intraday_drop_yellow(mock_fetch):
+def test_check_intraday_drop_yellow(mock_fetch, mock_td):
     """跌幅超过红色阈值（无黄红分级后统一-3%）"""
     from fund_monitor import check_intraday
     state = {"first_td": 0.0, "last_td": 0.0, "name": "测试基金"}
@@ -44,8 +47,9 @@ def test_check_intraday_drop_yellow(mock_fetch):
     assert any("急跌" in a for a in alerts)
 
 
+@patch("fund_utils.is_trading_day", return_value=True)
 @patch("fund_utils.fetch")
-def test_check_intraday_jump_red(mock_fetch):
+def test_check_intraday_jump_red(mock_fetch, mock_td):
     """涨幅超过红色阈值触发急涨警报（统一后+5%）"""
     from fund_monitor import check_intraday
     state = {"first_td": 0.0, "last_td": 0.0, "name": "测试基金"}
@@ -54,8 +58,9 @@ def test_check_intraday_jump_red(mock_fetch):
     assert any("急涨" in a for a in alerts)
 
 
+@patch("fund_utils.is_trading_day", return_value=True)
 @patch("fund_utils.fetch")
-def test_check_intraday_accum_drop_red(mock_fetch):
+def test_check_intraday_accum_drop_red(mock_fetch, mock_td):
     """当日累计跌幅超过红色阈值"""
     from fund_monitor import check_intraday
     state = {"first_td": 0.0, "last_td": -1.0, "name": "测试基金"}

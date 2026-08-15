@@ -820,23 +820,24 @@ def _fetch_fund_estimate_uncached(code: str) -> tuple[str, float, str] | None:
     except Exception:
         pass
 
-    # 2. 盘中或实际净值不可用 → 尝试实时估算
-    for url in [api_url("fund_estimate", code=code), api_url("fund_estimate_fallback", code=code)]:
-        try:
-            gz = fetch(url)
-            json_str = re.sub(r"^\w+\(", "", gz).rstrip(");")
-            data = json.loads(json_str)
-            return (data.get("name", code), float(data["gszzl"]), "holdings")
-        except Exception:
-            continue
+    # 2. 盘中或实际净值不可用 → 尝试实时估算（仅交易日；周末/节假日无估值意义）
+    if is_trading_day(datetime.date.today()):
+        for url in [api_url("fund_estimate", code=code), api_url("fund_estimate_fallback", code=code)]:
+            try:
+                gz = fetch(url)
+                json_str = re.sub(r"^\w+\(", "", gz).rstrip(");")
+                data = json.loads(json_str)
+                return (data.get("name", code), float(data["gszzl"]), "holdings")
+            except Exception:
+                continue
 
     # 如果估算失败但实际净值可用，返回实际净值
     if actual is not None:
         return (_get_fund_name(code) or actual[0], actual[1], "lsjz")
 
-    # 3. 持仓估算（仅盘中有效；盘前股票行情为昨日数据，估算无意义）
+    # 3. 持仓估算（仅交易日盘中有效；盘前股票行情为昨日数据，估算无意义）
     _h, _m = now.hour, now.minute
-    _in_trading = (_h > 9 or (_h == 9 and _m >= 30)) and _h < 15
+    _in_trading = is_trading_day(datetime.date.today()) and (_h > 9 or (_h == 9 and _m >= 30)) and _h < 15
     if _in_trading:
         try:
             from fund_watch import _estimate_from_holdings
