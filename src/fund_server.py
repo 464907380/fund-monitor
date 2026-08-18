@@ -33,7 +33,7 @@ _proc_lock = threading.Lock()
 _est_settle_lock = threading.Lock()
 _est_settling = False
 _est_last_settle_ts: float = 0.0
-_EST_SETTLE_MIN_INTERVAL = 180  # 结算间隔秒数（3分钟），净值发布后及时结算，避免每次表格请求都触发长结算拖慢页面
+_EST_SETTLE_MIN_INTERVAL = 600  # 结算间隔秒数（10分钟），避免每次表格请求都触发长结算拖慢页面
 
 
 def _trigger_settle_estimates() -> None:
@@ -94,20 +94,8 @@ def _trigger_backfill_estimates() -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _auto_settle_estimates_loop() -> None:
-    """后台定时自动结算估算误差：收盘后净值发布时段(15:00-次日1:00)每 3 分钟自动结算一次。
-    净值一发布就能及时算出差异，不用等用户打开页面/刷新（settle 内部有净值探测，
-    未发布的日期会快速跳过，已发布的逐只结算；降频 3 分钟避免过频）。"""
-    while True:
-        time.sleep(180)
-        try:
-            _now_dt = datetime.datetime.now()
-            # 只在净值可能发布的时段自动结算（收盘后~深夜），白天盘中无新净值不空转
-            if not (_now_dt.hour >= 15 or _now_dt.hour < 1):
-                continue
-            _trigger_settle_estimates()
-        except Exception:
-            pass
+# 估算误差结算时机：页面请求降频触发(_trigger_settle_estimates) + 点击徽章主动单只结算
+# (settle_estimate_one in /api/est-error)。不再定时轮询自动结算，避免频繁后台请求。
 
 
 # 通用任务进程跟踪（供启停控制使用）
@@ -1729,7 +1717,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not _code:
                 self._send(*_json_response({"ok": False, "error": "缺少 code"}, 400))
                 return
-            from fund_utils import get_est_error_summary, _get_fund_name
+            from fund_utils import settle_estimate_one, get_est_error_summary, _get_fund_name
+            # 点击徽章 → 主动即时结算该基金今天的估算差异（净值已发布则立刻更新，无需等自动结算）
+            try:
+                settle_estimate_one(_code)
+            except Exception:
+                pass
             s = get_est_error_summary(_code)
             _name = _get_fund_name(_code) or _code
             if s:
@@ -3165,8 +3158,6 @@ def main():
     threading.Thread(target=_watch_monitor_task, daemon=True).start()
     # 后台线程刷新推荐表缓存
     threading.Thread(target=_background_refresh_recommend_cache, daemon=True).start()
-    # 后台自动结算估算误差（收盘后净值发布时段每 3 分钟自动结算，及时更新差异徽章）
-    threading.Thread(target=_auto_settle_estimates_loop, daemon=True).start()
     host = get_config("server", "host", default="0.0.0.0")
     port = int(sys.argv[1]) if len(sys.argv) > 1 else _PORT
     # 启动前检查端口是否已被占用，有则杀掉旧进程

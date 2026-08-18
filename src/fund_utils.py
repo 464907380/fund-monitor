@@ -996,6 +996,43 @@ def _probe_latest_nav_date(code: str) -> str | None:
     return None
 
 
+def settle_estimate_one(code: str) -> bool:
+    """主动结算单只基金今天的估算差异（点击徽章时调用，即时更新差异徽章）。
+    净值已发布则结算并写入 errors；未发布/无估算返回 False（保留待下次结算）。"""
+    try:
+        _today = datetime.datetime.now().strftime("%Y-%m-%d")
+        with _EST_ERROR_LOCK:
+            with inter_process_lock(_EST_ERROR_PATH):
+                _cache = _load_est_error()
+                _day_map = (_cache.get("estimates") or {}).get(_today) or {}
+                _est = _day_map.get(code)
+                if _est is None:
+                    return False  # 今天没有未结算的估算
+        # 拉实际净值（不持锁，避免阻塞其它 record_estimate 写盘）
+        _actual = _fetch_actual_nav_pct(code, _today)
+        if _actual is None:
+            return False  # 净值未发布，保留待下次
+        with _EST_ERROR_LOCK:
+            with inter_process_lock(_EST_ERROR_PATH):
+                _cache = _load_est_error()
+                _est_map = _cache.setdefault("estimates", {})
+                _errors = _cache.setdefault("errors", {})
+                _day_map = _est_map.get(_today) or {}
+                _est = _day_map.get(code)
+                if _est is None:
+                    return False
+                _errors.setdefault(code, {})[_today] = {
+                    "est": _est, "actual": round(_actual, 2),
+                    "err": round(_actual - _est, 2)}  # 实际-估算：正=实际好于估算
+                _day_map.pop(code, None)
+                if not _day_map:
+                    _est_map.pop(_today, None)
+                _save_est_error(_cache)
+        return True
+    except Exception:
+        return False
+
+
 def settle_estimate_errors() -> None:
     """结算估算误差：对已有估算记录的日期（含今天）每只基金独立并行拉实际净值算差异。
     净值已出的基金结算，未出的保留待下次——每只独立判断，
