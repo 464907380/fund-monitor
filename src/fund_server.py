@@ -33,7 +33,7 @@ _proc_lock = threading.Lock()
 _est_settle_lock = threading.Lock()
 _est_settling = False
 _est_last_settle_ts: float = 0.0
-_EST_SETTLE_MIN_INTERVAL = 600  # 结算间隔秒数（10分钟），避免每次表格请求都触发长结算拖慢页面
+_EST_SETTLE_MIN_INTERVAL = 180  # 结算间隔秒数（3分钟），净值发布后及时结算，避免每次表格请求都触发长结算拖慢页面
 
 
 def _trigger_settle_estimates() -> None:
@@ -92,6 +92,22 @@ def _trigger_backfill_estimates() -> None:
             pass
 
     threading.Thread(target=_run, daemon=True).start()
+
+
+def _auto_settle_estimates_loop() -> None:
+    """后台定时自动结算估算误差：收盘后净值发布时段(15:00-次日1:00)每 3 分钟自动结算一次。
+    净值一发布就能及时算出差异，不用等用户打开页面/刷新（settle 内部有净值探测，
+    未发布的日期会快速跳过，已发布的逐只结算；降频 3 分钟避免过频）。"""
+    while True:
+        time.sleep(180)
+        try:
+            _now_dt = datetime.datetime.now()
+            # 只在净值可能发布的时段自动结算（收盘后~深夜），白天盘中无新净值不空转
+            if not (_now_dt.hour >= 15 or _now_dt.hour < 1):
+                continue
+            _trigger_settle_estimates()
+        except Exception:
+            pass
 
 
 # 通用任务进程跟踪（供启停控制使用）
@@ -3149,6 +3165,8 @@ def main():
     threading.Thread(target=_watch_monitor_task, daemon=True).start()
     # 后台线程刷新推荐表缓存
     threading.Thread(target=_background_refresh_recommend_cache, daemon=True).start()
+    # 后台自动结算估算误差（收盘后净值发布时段每 3 分钟自动结算，及时更新差异徽章）
+    threading.Thread(target=_auto_settle_estimates_loop, daemon=True).start()
     host = get_config("server", "host", default="0.0.0.0")
     port = int(sys.argv[1]) if len(sys.argv) > 1 else _PORT
     # 启动前检查端口是否已被占用，有则杀掉旧进程
