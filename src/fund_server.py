@@ -2421,21 +2421,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/api/recommend/stop":
             try:
+                _killed = 0
                 with _proc_lock:
                     if _recommend_state["proc"] and _recommend_state["proc"].poll() is None:
                         _recommend_state["proc"].terminate()
                         _recommend_state["proc"] = None
-                        clear_heartbeat("fund_recommend")
-                        self._send(*_json_response({"ok": True, "message": "推荐任务已取消"}))
-                        log.info("用户取消推荐任务")
-                    else:
-                        self._send(*_json_response({"ok": False, "error": "当前没有正在运行的推荐任务"}, 404))
+                        _killed += 1
+                # 终止所有 fund_recommend 进程（含孤儿/重复实例），取消更彻底
+                for _pid in _find_recommend_pids():
+                    _kill_pid(_pid)
+                    _killed += 1
+                clear_heartbeat("fund_recommend")
+                if _killed:
+                    self._send(*_json_response({"ok": True, "message": "推荐任务已取消"}))
+                    log.info("用户取消推荐任务")
+                else:
+                    self._send(*_json_response({"ok": False, "error": "当前没有正在运行的推荐任务"}, 404))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
 
         if self.path == "/api/recommend":
             try:
+                # 防重复强化：扫描实际运行的推荐进程（含孤儿/重复实例），有则拒绝
+                if _find_recommend_pids():
+                    self._send(*_json_response({"ok": False, "error": "推荐任务正在运行中"}))
+                    return
                 with _proc_lock:
                     if _recommend_state["proc"] and _recommend_state["proc"].poll() is None:
                         # 二次检查：心跳是否长时间未更新（说明进程可能真的挂死）
@@ -3046,6 +3057,31 @@ def _background_refresh_recommend_cache():
 
 
 _MONITOR_STALE_SECONDS = 1800  # 盘中时段监控心跳超过 30 分钟未更新 → 判定卡死
+
+
+def _find_recommend_pids() -> list[int]:
+    """扫描正在运行的 fund_recommend 进程 PID（含不被 _recommend_state 跟踪的孤儿/重复实例）"""
+    pids: list[int] = []
+    try:
+        if os.name == "nt":
+            _r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                 "Where-Object { $_.CommandLine -match 'fund_recommend' } | Select-Object -ExpandProperty ProcessId"],
+                capture_output=True, text=True, timeout=10, **_hidden_run_kw())
+            for _line in _r.stdout.splitlines():
+                _line = _line.strip()
+                if _line.isdigit():
+                    pids.append(int(_line))
+        else:
+            _r = subprocess.run(["pgrep", "-f", "fund_recommend"], capture_output=True, text=True, timeout=10)
+            for _line in _r.stdout.splitlines():
+                _line = _line.strip()
+                if _line.isdigit():
+                    pids.append(int(_line))
+    except Exception:
+        pass
+    return pids
 
 
 def _kill_pid(pid: int) -> None:

@@ -1354,16 +1354,18 @@ def main() -> None:
                     log.info("refilter: 批量预取新增涨跌完成 %d 只 (%.1fs)", len(_td_prefetch), time.time() - _t3)
                     with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=50)) as _ex:
                         _futs = {_ex.submit(_score_one_timed, c["code"], c["name"], c.get("_limit_amount"), _td_prefetch): c for c in _new_cands}
+                        _prev_hb_t = time.time()
                         for _i, _f in enumerate(as_completed(_futs), 1):
                             _rr = _f.result()
                             if _rr:
                                 _scored_new.append(_rr)
-                            # 心跳每 20 只更新一次(冷启动时 50 只可能 30-80s, 前端会显得卡住)
-                            if _i % 20 == 0 or _i == len(_new_cands):
+                            # 心跳按时间高频更新(每15秒或每20只，评分慢时也持续心跳→前端进度不断/防误清/防重复)
+                            if _i % 20 == 0 or _i == len(_new_cands) or time.time() - _prev_hb_t >= 15:
                                 _pp = int(_i / len(_new_cands) * 100)
                                 update_heartbeat("fund_recommend", progress=_i, total=len(_new_cands),
                                                  overall_pct=30 + int(_pp * 0.6), phase="评分",
                                                  detail=f"评分新增 {_i}/{len(_new_cands)} ({_pp}%)", elapsed=_elapsed())
+                                _prev_hb_t = time.time()
                             # 日志每 50 只记一次(避免刷屏)
                             if _i % 50 == 0 or _i == len(_new_cands):
                                 log.info("refilter 评分进度 %d/%d (%d%%) 成功%d", _i, len(_new_cands), _pp, len(_scored_new))
