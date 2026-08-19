@@ -790,12 +790,14 @@ def _prefetch_nav_batch(codes: list[str], max_workers: int = 20) -> int:
                 if _i % 20 == 0 or _i == len(_todo) or time.time() - _prev_hb >= 15:
                     update_heartbeat("fund_recommend", progress=_i, total=len(_todo),
                                      overall_pct=15, phase="评分",
-                                     detail=f"批量预取净值 {_i}/{len(_todo)}", elapsed=_elapsed())
+                                     detail=f"批量预取净值 {_i}/{len(_todo)}",
+                                     elapsed=round(time.time() - _t0, 1))
                     _prev_hb = time.time()
         print(f"   \u2705 净值预取完成: {_done}/{len(_todo)} 只 ({time.time()-_t0:.1f}s)", flush=True)
         log.info("批量预取净值完成: %d/%d 只 (%.1fs)", _done, len(_todo), time.time() - _t0)
         return _done
     except Exception:
+        log.error("批量预取净值异常", exc_info=True)
         return 0
 
 
