@@ -736,6 +736,69 @@ def _filter_scored_results(results: list[dict]) -> list[dict]:
     return out
 
 
+def _prefetch_nav_batch(codes: list[str], max_workers: int = 20) -> int:
+    """评分前批量预取净值到趋势缓存（当天命中且足够则跳过），评分时命中缓存秒回。
+    优先 pingzhongdata(1次请求拉全量)，失败回退 LSJZ 分页。返回预取成功数。"""
+    try:
+        from fund_utils import _load_fund_trend_cache, _set_fund_trend_navs, fetch
+        from fund_watch import _parse_full_nav, _fetch_nav_from_lsjz
+        from config import api_url
+        _today = datetime.date.today().isoformat()
+        _tc = _load_fund_trend_cache()
+        _todo = []
+        for c in codes:
+            _e = _tc.get(c) or {}
+            if len(_e.get("navs") or []) >= 250 and _e.get("date") == _today:
+                continue  # 当天已命中且净值足够，跳过
+            _todo.append(c)
+        if not _todo:
+            return 0
+        print(f"   \U0001f4e6 批量预取 {len(_todo)} 只净值(评分前)...", flush=True)
+        log.info("批量预取净值: %d 只 (并发%d)", len(_todo), max_workers)
+
+        def _one(code: str) -> bool:
+            try:
+                _navs = None
+                try:
+                    # 直连拉 pingzhongdata（不走 fetch 的域名限速，批量预取需高并发）
+                    import urllib.request as _ur
+                    _pz_url = api_url("fund_pingzhongdata", code=code)
+                    _req = _ur.Request(_pz_url, headers={
+                        "User-Agent": "Mozilla/5.0", "Referer": "https://fund.eastmoney.com/"})
+                    with _ur.urlopen(_req, timeout=5) as _r:
+                        _raw = _r.read().decode("utf-8", errors="ignore")
+                    if _raw:
+                        _navs = _parse_full_nav(_raw)
+                except Exception:
+                    pass
+                if not _navs:
+                    _navs = _fetch_nav_from_lsjz(code, max_pages=38, timeout=4)
+                if _navs and len(_navs) >= 30:
+                    _set_fund_trend_navs(code, _navs[-800:])
+                    return True
+            except Exception:
+                pass
+            return False
+
+        _done = 0
+        _t0 = time.time()
+        _prev_hb = time.time()
+        with ThreadPoolExecutor(max_workers=max_workers) as _ex:
+            for _i, _ok in enumerate(_ex.map(_one, _todo), 1):
+                if _ok:
+                    _done += 1
+                if _i % 20 == 0 or _i == len(_todo) or time.time() - _prev_hb >= 15:
+                    update_heartbeat("fund_recommend", progress=_i, total=len(_todo),
+                                     overall_pct=15, phase="评分",
+                                     detail=f"批量预取净值 {_i}/{len(_todo)}", elapsed=_elapsed())
+                    _prev_hb = time.time()
+        print(f"   \u2705 净值预取完成: {_done}/{len(_todo)} 只 ({time.time()-_t0:.1f}s)", flush=True)
+        log.info("批量预取净值完成: %d/%d 只 (%.1fs)", _done, len(_todo), time.time() - _t0)
+        return _done
+    except Exception:
+        return 0
+
+
 def _prefetch_result_stocks(results: list[dict]) -> None:
     """推荐保存后顺带预取结果基金持仓股详情（日K线/FGL财务指标/公司概况）到 SQLite。
     长期保存+增量：只补缺失的（首次较慢、后续快）；点击持仓直接命中秒开，预测数据积累。
@@ -1363,6 +1426,11 @@ def main() -> None:
                         pass
                     _td_prefetch = _batch_fetch_estimates([c["code"] for c in _new_cands], pct_base=30)
                     log.info("refilter: 批量预取新增涨跌完成 %d 只 (%.1fs)", len(_td_prefetch), time.time() - _t3)
+                    # 评分前批量预取新增候选净值（评分命中缓存秒回）
+                    try:
+                        _prefetch_nav_batch([c["code"] for c in _new_cands], max_workers=15)
+                    except Exception:
+                        pass
                     with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=50)) as _ex:
                         _futs = {_ex.submit(_score_one_timed, c["code"], c["name"], c.get("_limit_amount"), _td_prefetch): c for c in _new_cands}
                         _prev_hb_t = time.time()
@@ -1541,6 +1609,11 @@ def main() -> None:
                              detail=f"开始评分 {total} 只", elapsed=_elapsed())
         except Exception as _pf_exc:
             print(f"   ⚠️ 预取失败(评分兜底重试): {_pf_exc}", flush=True)
+        # 评分前批量预取净值到趋势缓存（评分命中秒回，避免逐只拉全量净值拖慢）
+        try:
+            _prefetch_nav_batch([c["code"] for c in candidates], max_workers=15)
+        except Exception:
+            pass
 
         with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=30)) as executor:
             futs = {executor.submit(_score_one_timed, c["code"], c["name"], c.get("_limit_amount"), _td_prefetch): c for c in candidates}
