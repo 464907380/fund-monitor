@@ -906,6 +906,17 @@ def _score_one(code: str, name: str, limit_amount: float | None = None,
     """单只基金评分（td_map 为批量预取的当日涨跌映射，避免每只独立发多个网络请求）"""
     try:
         from fund_watch import get_scoring_data as _get, _get_fund_manager, _get_fund_scale
+        # 筛掉缺失收益数据：先看趋势缓存，净值不足250天(年化/1年/2年/3年收益必然缺失)
+        # 直接跳过评分，避免拉全量净值浪费网络(接口慢时每只几十秒)
+        if _SKIP_MISSING_PERF:
+            try:
+                from fund_utils import _load_fund_trend_cache
+                _tc = _load_fund_trend_cache().get(code)
+                if _tc and _tc.get("navs") is not None and len(_tc["navs"]) < 250:
+                    log.debug("跳过 %s(%s): 净值不足250天(收益缺失)", name, code)
+                    return None
+            except Exception:
+                pass
         # QDII/港股/海外：净值滞后(T+2)且接口慢 → quick 降级（跨天缓存直接用，不拉增量）
         d = _get(code, quick=_is_qdii_or_hk(name))
         if not d.get("n"):

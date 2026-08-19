@@ -566,16 +566,30 @@ def _fetch_nav_from_lsjz(code: str, max_pages: int = 38, timeout: float | None =
         return [{"d": it["FSRQ"], "v": float(it["DWJZ"])} for it in items if it.get("DWJZ")]
 
     all_by_date: dict[str, float] = {}
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        futs = {ex.submit(_fetch_page, p): p for p in range(1, _total_pages + 1)}
-        for fut in as_completed(futs):
-            try:
-                page_entries = fut.result()
-            except Exception:
-                continue  # 单页网络失败跳过，不影响整体
-            for entry in page_entries:
-                if entry["d"] not in all_by_date:  # 去重，最新优先
-                    all_by_date[entry["d"]] = entry["v"]
+    # 分批拉取 + 提前停止：某批完全无数据(已到基金最早历史)即停，
+    # 次新基金(净值不足)免拉大量空页 → 接口慢时每只评分从 50-65s 降到个位数
+    _BATCH = 5
+    _page = 1
+    while _page <= _total_pages:
+        _hi = min(_page + _BATCH - 1, _total_pages)
+        _got_new = False
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs = {ex.submit(_fetch_page, p): p for p in range(_page, _hi + 1)}
+            for fut in as_completed(futs):
+                try:
+                    page_entries = fut.result()
+                except Exception:
+                    continue  # 单页网络失败跳过，不影响整体
+                for entry in page_entries:
+                    if entry["d"] not in all_by_date:  # 去重，最新优先
+                        all_by_date[entry["d"]] = entry["v"]
+                        _got_new = True
+        # 本批没有任何新数据 → 已拉完基金全部历史，停止后续空页请求（节省大量无效请求）
+        if not _got_new:
+            break
+        if _hi >= _total_pages:
+            break
+        _page = _hi + 1
 
     if not all_by_date:
         return None
