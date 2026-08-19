@@ -213,8 +213,8 @@ def _spawn_recommend() -> bool:
             stderr=_err_f,
             **_kw,
         )
-        # 立即写心跳，前端立刻就能看到进度
-        write_heartbeat("fund_recommend", progress=0, total=0, status="启动中")
+        # 立即写心跳，前端立刻就能看到进度（pid 用推荐进程自身，便于定位/存活检测）
+        write_heartbeat("fund_recommend", progress=0, total=0, status="启动中", pid=proc.pid)
         with _proc_lock:
             _recommend_state["proc"] = proc
 
@@ -3148,8 +3148,14 @@ def _watch_monitor_task() -> None:
 
 def main():
     setup_log("server.log")
-    # 清理上次残留的心跳（monitor 心跳保留，用于防重复启动判断）
+    # 清理上次残留的心跳（monitor 心跳保留，用于防重复启动判断）。
+    # 若 fund_recommend 仍有实际进程在跑(跨 server 重启的推荐)，保留其心跳，
+    # 避免前端误判"已停止"（实际还在跑）；且 /api/recommend 的进程扫描仍能防重复。
+    _rec_alive = bool(_find_recommend_pids())
     for _hb_name in ["fund_recommend", "fund_watch", "fund_briefing"]:
+        if _hb_name == "fund_recommend" and _rec_alive:
+            log.info("检测到推荐进程仍在运行，保留其心跳(避免前端误判停止)")
+            continue
         clear_heartbeat(_hb_name)
     # 自动启动盘中监控（Docker/云部署下 monitor 是独立容器，用 AUTO_SPAWN_MONITOR=0 关闭）
     if os.getenv("AUTO_SPAWN_MONITOR", "1") != "0" and not _task_pid_alive("fund_monitor"):
