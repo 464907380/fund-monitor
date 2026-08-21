@@ -539,6 +539,7 @@ function loadMarketIndices() {
     timeEl.textContent = new Date().toLocaleTimeString('zh-CN', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
     // 加载分时折线图（K线由独立低频定时器刷新，不随指数更新连带，避免频繁请求）
     _renderMarketSparklines();
+    _paintMarketKlines();
   }).catch(function(){});
 }
 /** 渲染大盘分时折线图 */
@@ -640,13 +641,17 @@ function _renderMarketKlines() {
   fetch(API + '/api/market-kline?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
     if (!d.ok || !d.klines) return;
     _marketKlineData = d.klines;
-    var containers = document.querySelectorAll('.marketKline');
-    for (var i = 0; i < d.klines.length; i++) {
-      var kl = d.klines[i].klines || [];
-      var svg = _buildKlineSvg(kl, 160, 36, i);
-      if (containers[i]) containers[i].innerHTML = svg;
-    }
+    _paintMarketKlines();
   }).catch(function(){});
+}
+function _paintMarketKlines() {
+  if (!_marketKlineData.length) return;
+  var containers = document.querySelectorAll('.marketKline');
+  for (var i = 0; i < _marketKlineData.length; i++) {
+    var kl = _marketKlineData[i].klines || [];
+    var svg = _buildKlineSvg(kl, 160, 36, i);
+    if (containers[i]) containers[i].innerHTML = svg;
+  }
 }
 /** 大盘30日K线弹窗（K线 + 成交量 + 十字光标） */
 function showMarketKline(idx) {
