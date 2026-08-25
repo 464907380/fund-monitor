@@ -2370,6 +2370,7 @@ function showHoldings(code, name) {
 
   window._hldFundCode = code;
   window._hldFundName = name;
+  window._hldFundName = name;
   fetch(API + '/api/holdings?code=' + code)
     .then(function(r){ return r.json(); })
     .then(function(d){
@@ -2475,19 +2476,20 @@ function showHoldings(code, name) {
           else { fglQuarter = 'Q4'; dotColor = '#ab47bc'; }
           dotTitle = fglY + fglQuarter + ' 财报';
         }
-        // TA-Lib 多因子预测标签（紧凑：↑/↓ + 概率，完整说明在悬停提示）
-        var predHtml = '';
-        if (h._pred && h._pred.dir) {
-          var _pd = h._pred;
-          var _upProb = _pd.prob;                                  // 看涨概率
-          var _dnProb = Math.round((100 - _pd.prob) * 10) / 10;    // 看跌概率 = 100 - 看涨
-          if (_pd.dir === 'up') predHtml = '<span style="color:#ef5350;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看涨概率 ' + _upProb + '%（回测命中率约53%，仅供参考）">↑' + _upProb + '%</span>';
-          else if (_pd.dir === 'down') predHtml = '<span style="color:#66bb6a;font-size:11px;margin-left:3px;font-family:Consolas;cursor:help;" title="TA-Lib多因子预测：未来5日看跌概率 ' + _dnProb + '%（即看涨概率仅 ' + _upProb + '%；回测命中率约53%，仅供参考）">↓' + _upProb + '%</span>';
-          else predHtml = '<span style="color:#888;font-size:11px;margin-left:3px;cursor:help;" title="TA-Lib多因子预测：方向不明(中性)，看涨概率 ' + _upProb + '%（回测命中率约53%，仅供参考）">➖</span>';
+        // 个股状态徽章（仅显示图标，点击弹出综合评估）
+        var stateEmoji = {'healthy':'\uD83D\uDFE2','overbought':'\uD83D\uDD34','oversold':'\uD83D\uDFE0',
+                          'sideways':'\u26AA','deteriorating':'\u26AB'};
+        var stateHtml = '';
+        if (h._state && h._state.state && stateEmoji[h._state.state]) {
+          var _stR = h._state.reason || '';
+          stateHtml = '<span style="font-size:13px;margin-left:2px;cursor:pointer;" '
+            + 'title="' + _stR + '（点击查看完整评估）" '
+            + 'onclick="event.stopPropagation();showStockAssess(\'' + htmlEscape(h.n || '') + '\',\'' + (stockFullCode || '') + '\',\'' + (h.c || '') + '\',\'' + ((typeof window._hldFundCode === 'string' && window._hldFundCode) || '') + '\',\'' + htmlEscape(h.p || 0) + '\',\'' + htmlEscape((typeof window._hldFundName === 'string' && window._hldFundName) || '') + '\')">'
+            + stateEmoji[h._state.state] + '</span>';
         }
         tbl += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;max-width:120px;overflow:hidden;text-overflow:ellipsis;position:sticky;left:0;z-index:1;background:#1a1a1a;">'
         + '<span style="cursor:help;color:' + dotColor + ';font-size:12px;" title="' + dotTitle + '">●</span>'
-        + ' <span onclick="event.stopPropagation();showStockInfo(\'' + htmlEscape(h.n || '') + '\',\'' + stockFullCode + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.25);" title="' + dotTitle + '\nK线:最新交易日\n行情:今日实时\n上市：' + (h.listing_date || '-') + '\n行业：' + (h.industry || '-') + '\n点击查看详情">' + htmlEscape(h.n || '') + '</span>' + predHtml + '</td>'
+        + ' <span onclick="event.stopPropagation();showStockInfo(\'' + htmlEscape(h.n || '') + '\',\'' + stockFullCode + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.25);" title="' + dotTitle + '\nK线:最新交易日\n行情:今日实时\n上市：' + (h.listing_date || '-') + '\n行业：' + (h.industry || '-') + '\n点击查看详情">' + htmlEscape(h.n || '') + '</span>' + stateHtml + '</td>'
           + '<td style="padding:3px 6px;text-align:center;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + htmlEscape(h.c || '') + '</td>'
           + '<td style="padding:3px 6px;text-align:center;border-bottom:1px solid #333;font-family:Consolas;font-weight:600;cursor:pointer;color:' + (h.hld_score != null ? (h.hld_score >= 80 ? '#66bb6a' : h.hld_score >= 60 ? '#42a5f5' : h.hld_score >= 40 ? '#ffa726' : '#ef5350') : '#888') + ';" title="财报:' + (h.fgl_date || '无') + ' 点击查看评分明细" onclick="event.stopPropagation();showHldScoreDetail(\'' + htmlEscape(h.n || '') + '\',\'' + htmlEscape(h.c || '') + '\',this)">' + (h.hld_score != null ? h.hld_score.toFixed(1) : '-') + '</td>'
           + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#66bb6a;">' + (h.p || 0).toFixed(2) + '%</td>'
@@ -3399,6 +3401,111 @@ function showStockInfo(name, fullCode) {
     if (content) content.innerHTML = '<span style="color:#ef5350;">加载失败</span>';
   });
 }
+
+// ── 个股综合评估弹窗（技术面+消息面+历史同态）──
+function _saClose(){var b=document.getElementById('stockAssessBk'),m=document.getElementById('stockAssessModal');if(b)b.remove();if(m)m.remove()}
+function showStockAssess(name,fullCode,code,fundCode,fundPct,fundName){
+  var bk=document.createElement('div');bk.id='stockAssessBk';
+  bk.style.cssText='position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,0.55)';
+  bk.onclick=function(){_saClose()};
+  document.body.appendChild(bk);
+  var el=document.createElement('div');el.id='stockAssessModal';
+  el.innerHTML='<div style="background:#1a1a2e;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,0.7);max-height:88vh;display:flex;flex-direction:column">'
+    +'<div style="padding:14px 18px 8px;border-bottom:1px solid rgba(255,255,255,0.07);display:flex;justify-content:space-between;align-items:center">'
+    +'<span style="font-weight:700;font-size:15px;color:#e8eaf0">📋 '+htmlEscape(name)
+    +' <span style="font-size:11px;color:#666;font-weight:400">'+fullCode+'</span></span>'
+    +'<span onclick="_saClose()" style="cursor:pointer;color:#666;font-size:18px">&times;</span></div>'
+    +'<div id="saBody" style="flex:1;overflow-y:auto;padding:12px 16px;font-size:13px;color:#c8ccd4">⏳ 分析中…</div></div>';
+  document.body.appendChild(el);
+  el.style.cssText='position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:99999;width:92%;max-width:480px';
+  el.onclick=function(e){e.stopPropagation()};
+  fetch(API+'/api/stock-assess?code='+encodeURIComponent(code)+'&_t='+Date.now())
+    .then(function(r){return r.json()})
+    .then(function(d){
+      var body=document.getElementById('saBody');if(!body)return;
+      if(!d.ok){body.innerHTML='<p style="color:#666">'+(d.error||'失败')+'</p>';return}
+      var h=[];
+      var st=d.state||{};var m=st.metrics||{};
+      // ── 当前状态 ──
+      h.push('<div style="margin-bottom:10px">'
+        +'<div style="font-weight:700;color:#9fb4d8;margin-bottom:6px;font-size:12px;">— 当前状态 —</div>'
+        +'<div style="font-size:18px;font-weight:700">'+st.label+'</div>'
+        +'<div class="ma-dim" style="margin-top:4px">'+st.reason+'</div>'
+        +'<div class="ma-dim" style="margin-top:6px">近5天 <b class="ma-v">'+m["近5日涨跌"]+'%</b> · 近20天 <b class="ma-v">'+m["近20日涨跌"]+'%</b> · 热度 <b class="ma-v">'+m["市场热度"]+'</b>（50为正常）· 比月均价 <b class="ma-v">'+m["偏离月均价"]+'%</b></div>'
+        +'</div>');
+      // ── 近期消息 ──
+      var news=d.news_items||[];var ns=d.news_sentiment;
+      var winDays=d.news_window_days||30;
+      h.push('<div style="margin-bottom:10px">'
+        +'<div style="font-weight:700;color:#9fb4d8;margin-bottom:4px;font-size:12px;">📰 近期消息（近'+winDays+'天 '+news.length+' 条）</div>');
+      if(!news.length){h.push('<div class="ma-dim">暂无相关消息（已查近'+winDays+'天新闻与近60天公告）</div>')}
+
+      else{
+        for(var i=0;i<news.length;i++){
+          var nw=news[i];var sc=nw.sentiment>0.05?'#ef7b6d':(nw.sentiment<-0.05?'#7bc47f':'#8a929b');
+          var cat=(nw.cats&&nw.cats[0]&&nw.cats[0]!=='未匹配')?nw.cats[0]:'资讯';
+          var src=(nw.source==='announce')?'公告':'新闻';
+          h.push('<div style="padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.05)">'
+            +'<b style="font-family:Consolas;color:'+sc+'">'+(nw.sentiment>0?'+':'')+nw.sentiment.toFixed(2)+'</b>'
+            +' <span style="font-size:10px;background:rgba(255,255,255,0.06);padding:0 5px;border-radius:3px;color:#78909c">'+cat+'</span>'
+            +' <span>'+htmlEscape(nw.title)+'</span>'
+            +'<div class="ma-dim" style="padding-left:6px;font-size:10px">↳ '+(nw.source==='announce'?'公司公告':'东方财富')+' · '+String(nw.published_at||'').substring(5,10)+'</div>'
+            +'</div>')
+        }
+        if(ns){
+          h.push('<div style="margin-top:7px;font-weight:600">综合情绪：<b style="color:'+(ns.score>10?'#ef7b6d':ns.score<-10?'#7bc47f':'#90a4ae')+'">'+(ns.score>0?'偏正面 +':'偏负面 ')+ns.score+'</b>'
+            +'<span class="ma-dim">（利好权重'+ns.pos_weight+' ｜ 利空权重'+ns.neg_weight+'）</span></div>')
+        }
+      }
+      h.push('</div>');
+      // ── 综合判定 ──
+      var cb=d.combined||{};
+      h.push('<div style="margin-bottom:10px;background:rgba(255,183,77,0.07);border:1px solid rgba(255,183,77,0.2);border-radius:8px;padding:10px 12px">'
+        +'<div style="font-weight:700;color:#ffb74d;margin-bottom:5px;font-size:12px;">💡 综合判定</div>'
+        +'<div>'+cb.detail+'</div>'
+        +'<div style="margin-top:5px;font-weight:700">▶ 建议：'+cb.action+'</div>'
+        +'</div>');
+      // ── 历史同态统计表（5/20/60日）──
+      var hists=[['后5日',d.hist_5d],['后20日',d.hist_20d],['后60日',d.hist_60d]];
+      var hasHist = hists.some(function(x){return x[1]&&x[1].occurrences>0});
+      if(hasHist){
+        h.push('<div style="margin-bottom:10px">'
+          +'<div style="font-weight:700;color:#9fb4d8;margin-bottom:6px;font-size:12px;">📊 该股历史上「'+st.label.replace(/^.. /,'')+'」后的表现</div>'
+          +'<table style="width:100%;border-collapse:collapse;font-size:11px">'
+          +'<tr style="color:#78909c;text-align:center">'
+          +'<td style="padding:3px;text-align:left">周期</td><td>上涨占比</td><td>平均涨跌</td><td>样本</td></tr>');
+        for(var hi2=0;hi2<hists.length;hi2++){
+          var hh=hists[hi2][1];
+          if(hh&&hh.occurrences>0){
+            var hc=hh.avg_fwd>0?'#ef7b6d':(hh.avg_fwd<0?'#7bc47f':'#8a929b');
+            h.push('<tr style="border-top:1px solid rgba(255,255,255,0.05);text-align:center;color:#c8ccd4">'
+              +'<td style="padding:4px;text-align:left;color:#8a929b">'+hists[hi2][0]+'</td>'
+              +'<td>'+hh.win_rate+'%</td>'
+              +'<td style="color:'+hc+'">'+(hh.avg_fwd>0?'+':'')+hh.avg_fwd+'%</td>'
+              +'<td>'+hh.occurrences+'次</td></tr>')
+          } else {
+            h.push('<tr style="border-top:1px solid rgba(255,255,255,0.05);text-align:center;color:#555">'
+              +'<td style="padding:4px;text-align:left;color:#8a929b">'+hists[hi2][0]+'</td>'
+              +'<td colspan="3">数据不足</td></tr>')
+          }
+        }
+        h.push('</table>'
+          +'<div class="ma-dim" style="margin-top:5px">可信度：'+(d.hist_20d?d.hist_20d.confidence_stars:'★☆☆')+'（样本数决定）</div>'
+          +'</div>');
+      }
+      // ── 影响你持有的基金 ──
+      if(fundCode && fundPct!=='' && fundPct!=='0' && fundPct!=null){
+        h.push('<div style="margin-bottom:10px;background:rgba(255,255,255,0.03);border-radius:8px;padding:9px 12px">'
+          +'<div style="font-weight:700;color:#9fb4d8;margin-bottom:5px;font-size:12px;">⚠️ 影响你持有的基金</div>'
+          +'<div style="font-size:12px;color:#c8ccd4">' + htmlEscape(fundName || '该基金') + ' <span style="color:#555;font-size:10px;">(' + htmlEscape(fundCode) + ')</span></div>'
+          +'<div style="font-size:12px;color:#c8ccd4;margin-top:2px">该股持仓占比 <b class="ma-v">'+fundPct+'%</b></div>'
+          +'</div>')
+      }
+      body.innerHTML=h.join('')
+    })
+    .catch(function(){var b=document.getElementById('saBody');if(b)b.innerHTML='<p style="color:#666">网络请求失败</p>'})
+}
+
 
 // 走势图放大弹窗（支持近1月/近3月/近6月/近1年周期切换）
 var _trendModal = { svg:null, crosshair:null, tooltip:null, pts:[], w:400, h:200, pad:30, code:'', name:'' };

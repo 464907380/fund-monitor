@@ -831,6 +831,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
 
+        if parsed.path == "/api/stock-assess":
+            """个股综合评估：技术面状态 + 消息面 + 历史同态"""
+            try:
+                _code = params.get("code", [""])[0]
+                if not re.fullmatch(r"\d{6}", _code):
+                    self._send(*_json_response({"ok": False, "error": "代码格式错误"}, 400))
+                    return
+                _mkt = "sz" if _code.startswith(("0", "3")) else "sh"
+                _kline_url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                              f"CN_MarketData.getKLineData?symbol={_mkt}{_code}&scale=240&ma=no&datalen=400")
+                from fund_utils import fetch as _f, get_timeout as _gt
+                raw = _f(_kline_url, timeout=_gt("sina_quote", 15))
+                kl = [{"d": p.get("day", "")[:10], "o": float(p.get("open") or 0),
+                       "h": float(p.get("high") or 0), "l": float(p.get("low") or 0),
+                       "c": float(p.get("close") or 0), "v": float(p.get("volume") or 0)}
+                      for p in json.loads(raw)]
+                if len(kl) < 60:
+                    self._send(*_json_response({"ok": False, "error": "K线数据不足"}, 404))
+                    return
+                from stock_assess import assess_stock
+                result = assess_stock(_code, kl)
+                if result is None:
+                    self._send(*_json_response({"ok": False, "error": "数据不足"}, 404))
+                    return
+                result["ok"] = True
+                result["code"] = _code
+                self._send(*_json_response(result))
+            except Exception as e:
+                self._send(*_json_response({"ok": False, "error": str(e)}, 500))
+            return
+
         if parsed.path == "/api/search":
             try:
                 q = params.get("q", [""])[0]
@@ -1318,13 +1349,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 continue
                         if not kline or len(kline) < 2:
                             continue
-                        # TA-Lib 多因子预测（未来5日方向；超跌反弹为主信号，回测命中约53%）
+                        # 个股状态分类（五态：健康/过热/超跌/震荡/走弱）
                         try:
-                            from fund_stock_predict import predict_stock
-                            _klf = [{"o": p["open"], "h": p["high"], "l": p["low"], "c": p["close"], "v": p.get("volume", 0)} for p in kline]
-                            _pred = predict_stock(_klf, {"pe": h.get("pe"), "pb": h.get("pb"), "net_profit_growth": h.get("net_profit_growth")})
-                            if _pred:
-                                h["_pred"] = _pred
+                            from stock_state import classify_state
+                            _klf = [{"o": p["open"], "h": p["high"], "l": p["low"],
+                                     "c": p["close"], "v": p.get("volume", 0)} for p in kline]
+                            _st = classify_state(_klf)
+                            if _st:
+                                h["_state"] = _st
                         except Exception:
                             pass
                         closes = [float(p["close"]) for p in kline]
