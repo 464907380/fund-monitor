@@ -341,6 +341,18 @@ def _set_fund_trend_navs(code: str, navs: list) -> None:
     """把 [{d,v}] 写入当天净值走势缓存（跨进程共享，SQLite upsert 单行）"""
     if not navs:
         return
+    # 新鲜度守卫：序列末尾落后 >14 天说明是断尾/过期旧数据（如分页拉取丢了最新一页、
+    # 增量失败复用旧缓存；正常缺口含长假/QDII T+2 也不会超过 14 天）。拒绝写入，
+    # 避免把过期序列打上"今天"的日期戳——否则当天内折线图/评分会一直命中坏缓存。
+    try:
+        _last = navs[-1]
+        _last_d = str(_last["d"]) if isinstance(_last, dict) else str(_last[0])
+        _age = (datetime.datetime.now() - datetime.datetime.strptime(_last_d, "%Y-%m-%d")).days
+        if _age > 14:
+            log.warning("拒绝写走势缓存 %s: 序列止于 %s(%d天前)，疑似不完整旧数据", code, _last_d, _age)
+            return
+    except Exception:
+        pass
     today = datetime.datetime.now().strftime("%Y-%m-%d")
     try:
         if _trend_migrate_from_json():
@@ -360,6 +372,36 @@ def _set_fund_trend_navs(code: str, navs: list) -> None:
         cache = _load_fund_trend_cache()
         cache[code] = {"date": today, "navs": [[n["d"], n["v"]] for n in navs]}
         _save_fund_trend_cache(cache)
+
+
+def _trend_series_fresh(trend: list | None, max_age_days: int = 14) -> bool:
+    """检查内嵌日涨跌走势序列 [[d,pct],...] 是否新鲜（末点日期距今 ≤ max_age_days 天）。
+    断尾旧序列（如分页拉取丢最新页、评分复用旧缓存）末点会明显落后，据此拒用。"""
+    try:
+        if not trend or len(trend) < 2:
+            return False
+        _last_d = str(trend[-1][0])
+        _age = (datetime.datetime.now() - datetime.datetime.strptime(_last_d, "%Y-%m-%d")).days
+        return _age <= max_age_days
+    except Exception:
+        return False
+
+
+def _pct_series_from_navs(code: str, days: int = 66) -> list | None:
+    """从共享磁盘净值缓存构建近N交易日日涨跌序列 [[d,pct],...]（纯本地不联网）。
+    _get_fund_trend_navs 只返回"当天"缓存，故产出的序列必然新鲜；无当天缓存返回 None。"""
+    try:
+        navs = _get_fund_trend_navs(code)
+        if not navs or len(navs) < 2:
+            return None
+        seg = navs[-(days + 1):]
+        out = [[seg[0]["d"], 0.0]]
+        for i in range(1, len(seg)):
+            _prev, _cur = seg[i - 1]["v"], seg[i]["v"]
+            out.append([seg[i]["d"], round((_cur - _prev) / _prev * 100, 2) if _prev else 0.0])
+        return out
+    except Exception:
+        return None
 
 
 # ── 日志 ──────────────────────────────────────

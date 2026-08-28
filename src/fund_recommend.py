@@ -487,10 +487,14 @@ def _flush_trend_cache() -> None:
     if not _buf:
         return
     try:
-        from fund_utils import _load_fund_trend_cache, _save_fund_trend_cache
+        from fund_utils import _load_fund_trend_cache, _save_fund_trend_cache, _trend_series_fresh
         today = datetime.date.today().isoformat()
         cache = _load_fund_trend_cache()
+        # 新鲜度守卫：末点落后>14天的序列是断尾/过期旧数据（增量失败复用旧缓存时
+        # 也会被缓存进 _trend_flush_buf），不打当天日期戳——否则折线图当日内一直命中坏缓存
         for code, navs in _buf.items():
+            if not _trend_series_fresh(navs):
+                continue
             cache[code] = {"date": today, "navs": navs}
         _save_fund_trend_cache(cache)
         print(f"   💾 已预热 {len(_buf)} 只基金净值走势到共享缓存", flush=True)
@@ -1042,6 +1046,17 @@ def _score_one(code: str, name: str, limit_amount: float | None = None,
         _win_dims = ["max_dd", "volatility", "max_loss_days", "sharpe", "sortino",
                      "calmar", "recovery", "win_rate", "profit_ratio", "annual_return"]
         _win_fields = {f"{_dk}_{_lb}": d.get(f"{_dk}_{_lb}") for _dk in _win_dims for _lb in ("1y", "2y", "3y")}
+        # 内嵌近3月走势：评分复用旧缓存时序列可能断尾（末点明显落后），不新鲜就不内嵌，
+        # 展示端会改用共享净值缓存重建或现拉，避免旧序列+今天实时点拼出断层假图
+        _trend_out = None
+        _nav_all = d.get("nav", [])[-66:]
+        if len(_nav_all) >= 2:
+            try:
+                _trend_age = (datetime.datetime.now() - datetime.datetime.strptime(str(_nav_all[-1]["d"]), "%Y-%m-%d")).days
+            except Exception:
+                _trend_age = 0
+            if _trend_age <= 14:
+                _trend_out = [[_nav_all[0]["d"], 0.0]] + [[_nav_all[i]["d"], round((_nav_all[i]["v"] - _nav_all[i-1]["v"]) / _nav_all[i-1]["v"] * 100, 2)] for i in range(1, len(_nav_all))]
         return {
             "code": code, "name": name, "score": score,
             "limit_amount": limit_amount,
@@ -1057,7 +1072,7 @@ def _score_one(code: str, name: str, limit_amount: float | None = None,
             "max_loss_days": d.get("max_loss_days"), "sy6": d.get("sy6"),
             "td": d.get("td"),
             "_td_src": td_src,
-            "_trend": (lambda _n: [[_n[0]["d"], 0.0]] + [[_n[i]["d"], round((_n[i]["v"] - _n[i-1]["v"]) / _n[i-1]["v"] * 100, 2)] for i in range(1, len(_n))] if len(_n) >= 2 else None)(d.get("nav", [])[-66:]),
+            "_trend": _trend_out,
             "mgr": (d.get("mgr") or _get_fund_manager(code)),
             "day": day_str,
             "_nav_src": d.get("_nav_src", "full"),

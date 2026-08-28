@@ -566,6 +566,7 @@ def _fetch_nav_from_lsjz(code: str, max_pages: int = 38, timeout: float | None =
         return [{"d": it["FSRQ"], "v": float(it["DWJZ"])} for it in items if it.get("DWJZ")]
 
     all_by_date: dict[str, float] = {}
+    _failed_pages: set[int] = set()
     # 分批拉取 + 提前停止：某批完全无数据(已到基金最早历史)即停，
     # 次新基金(净值不足)免拉大量空页 → 接口慢时每只评分从 50-65s 降到个位数
     _BATCH = 5
@@ -579,7 +580,8 @@ def _fetch_nav_from_lsjz(code: str, max_pages: int = 38, timeout: float | None =
                 try:
                     page_entries = fut.result()
                 except Exception:
-                    continue  # 单页网络失败跳过，不影响整体
+                    _failed_pages.add(futs[fut])  # 单页网络失败记录下来，最后统一补拉
+                    continue
                 for entry in page_entries:
                     if entry["d"] not in all_by_date:  # 去重，最新优先
                         all_by_date[entry["d"]] = entry["v"]
@@ -591,7 +593,22 @@ def _fetch_nav_from_lsjz(code: str, max_pages: int = 38, timeout: float | None =
             break
         _page = _hi + 1
 
-    if not all_by_date:
+    # 失败页补拉2轮。特别地：第1页=最新20条，若第1页丢而后面页成功，
+    # 会得到"尾部缺失最新一页"的序列，上游会把这种序列当全量净值写缓存
+    # （日期戳当天）→ 折线图尾部错误。因此第1页最终仍失败则整体返回 None。
+    for _round in range(2):
+        if not _failed_pages:
+            break
+        _retry = sorted(_failed_pages)
+        _failed_pages.clear()
+        for p in _retry:
+            try:
+                for entry in _fetch_page(p):
+                    if entry["d"] not in all_by_date:
+                        all_by_date[entry["d"]] = entry["v"]
+            except Exception:
+                _failed_pages.add(p)
+    if not all_by_date or 1 in _failed_pages:
         return None
     # 按日期升序
     return [{"d": d, "v": all_by_date[d]} for d in sorted(all_by_date.keys())]

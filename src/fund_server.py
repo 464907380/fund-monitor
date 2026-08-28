@@ -1813,6 +1813,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     except Exception:
                         pass
 
+                # 内嵌走势的新鲜底线 = 最近一个已收盘交易日（其净值当晚已公布）。
+                # 序列末点早于它说明缺最近收盘日，再拼"今天实时涨跌"会缺中间交易日出现断层。
+                # 用别名局部导入：do_GET 其他分支里有同名局部 import，直接用会触发未绑定局部变量
+                import datetime as _dt
+                from fund_utils import is_trading_day as _is_trading_day
+                _trend_min_date = _dt.date.today() - _dt.timedelta(days=1)
+                for _ in range(30):
+                    if _is_trading_day(_trend_min_date):
+                        break
+                    _trend_min_date -= _dt.timedelta(days=1)
+                _trend_min_ok = _trend_min_date.isoformat()
+
                 def _process_one(code: str, fallback_name: str = "") -> dict | None:
                     """拉取一只基金数据并计算评分（优先从推荐缓存复用）"""
                     import datetime
@@ -1871,20 +1883,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 "inst": cached.get("inst"),
                                 "td": _td, "_td_src": _td_src,
                             }
-                            # 净值走势（从缓存取，无缓存时尝试拉取）
+                            # 净值走势：内嵌序列必须覆盖到最近收盘日(_trend_min_ok)才直接用——
+                            # 推荐结果文件里的 _trend 可能缺最近收盘日甚至整月断尾
+                            # （评分复用旧缓存/分页拉取丢最新页），原样画图再拼"今天"会出现断层。
+                            # 不满足时依次：共享净值缓存本地重建 → 网络拉取近3月
+                            from fund_utils import _pct_series_from_navs
                             _trend = cached.get("_trend")
-                            if _trend and len(_trend) >= 66:
+                            if _trend and len(_trend) >= 66 and str(_trend[-1][0]) >= _trend_min_ok:
                                 row["_trend"] = _trend
-                            elif code:
-                                try:
-                                    _nav_data = _fetch_nav_from_lsjz(code, max_pages=4)  # 66条≈4页(近3月)
-                                    if _nav_data and len(_nav_data) >= 2:
-                                        _trend_list = [[_nav_data[0]["d"], 0.0]] + [[_nav_data[i]["d"], round((_nav_data[i]["v"] - _nav_data[i-1]["v"]) / _nav_data[i-1]["v"] * 100, 2)] for i in range(1, len(_nav_data))]
-                                        row["_trend"] = _trend_list
-                                except Exception as _te:
-                                    log.debug("拉取走势图失败 %s: %s", code, _te)
-                            # 追加今日实时涨跌到走势图末尾
-                            if _td is not None and row.get("_trend"):
+                            else:
+                                _rebuilt = _pct_series_from_navs(code)
+                                if _rebuilt and len(_rebuilt) >= 2 and str(_rebuilt[-1][0]) >= _trend_min_ok:
+                                    row["_trend"] = _rebuilt
+                                elif code:
+                                    try:
+                                        _nav_data = _fetch_nav_from_lsjz(code, max_pages=4)  # 66条≈4页(近3月)
+                                        if _nav_data and len(_nav_data) >= 2:
+                                            _trend_list = [[_nav_data[0]["d"], 0.0]] + [[_nav_data[i]["d"], round((_nav_data[i]["v"] - _nav_data[i-1]["v"]) / _nav_data[i-1]["v"] * 100, 2)] for i in range(1, len(_nav_data))]
+                                            row["_trend"] = _trend_list
+                                    except Exception as _te:
+                                        log.debug("拉取走势图失败 %s: %s", code, _te)
+                            # 追加今日实时涨跌到走势图末尾（仅当序列已覆盖到最近收盘日，防缺中间日断层）
+                            if _td is not None and row.get("_trend") and str(row["_trend"][-1][0]) >= _trend_min_ok:
                                 row["_trend"].append((datetime.date.today().isoformat(), round(_td, 2)))
                             # 直接传完整缓存数据，使窗口维度键（如 max_dd_1y）能被取到
                             score, details, skipped = calc_score_detail(cached)
@@ -1944,8 +1964,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if len(navs) >= 2:
                             _trend_navs = navs[-66:]  # 近3月(66交易日)
                             row["_trend"] = [[_trend_navs[0]["d"], 0.0]] + [[_trend_navs[i]["d"], round((_trend_navs[i]["v"] - _trend_navs[i-1]["v"]) / _trend_navs[i-1]["v"] * 100, 2)] for i in range(1, len(_trend_navs))]
-                            # 追加今日实时涨跌到走势图末尾
-                            if td is not None:
+                            # 追加今日实时涨跌到走势图末尾（仅当序列已覆盖到最近收盘日，防缺中间日断层）
+                            if td is not None and str(row["_trend"][-1][0]) >= _trend_min_ok:
                                 row["_trend"].append((datetime.date.today().isoformat(), round(td, 2)))
                         # 直接传完整数据，窗口维度键（如 max_dd_1y）可被取到
                         score, details, skipped = calc_score_detail(d)
