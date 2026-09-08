@@ -1405,11 +1405,14 @@ def backfill_estimate_errors(days: int = 10) -> int:
             pass
         if not _codes:
             return 0
-        # 预过滤：只处理完全无误差记录的基金（增量回填）。
-        # 推荐结果更新后新进榜基金无历史记录，立即补齐；已有记录的不重复解析持仓/拉行情，秒级完成。
+        # 预过滤：已有旧记录的基金仍可能缺少最近日期，不能只判断是否有任意历史记录。
+        # 仅当最近 days 个自然日内已有较新的误差记录时跳过，避免旧记录阻塞新日期回填。
         _need = []
+        _recent_cutoff = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
         for _c in _codes:
-            if not _errors.get(_c):
+            _code_errors = _errors.get(_c) or {}
+            _latest_error = max(_code_errors, default="")
+            if not _latest_error or _latest_error < _recent_cutoff:
                 _need.append(_c)
         _codes = _need
         if not _codes:
