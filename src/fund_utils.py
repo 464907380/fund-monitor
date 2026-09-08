@@ -387,19 +387,131 @@ def _trend_series_fresh(trend: list | None, max_age_days: int = 14) -> bool:
         return False
 
 
-def _pct_series_from_navs(code: str, days: int = 66) -> list | None:
-    """从共享磁盘净值缓存构建近N交易日日涨跌序列 [[d,pct],...]（纯本地不联网）。
-    _get_fund_trend_navs 只返回"当天"缓存，故产出的序列必然新鲜；无当天缓存返回 None。"""
+_FPR_CACHE: dict = {}
+"""_fresh_period_returns 进程内缓存: code -> (序列末点日期, 收益dict或None)，新净值落库自动失效"""
+
+
+def _shift_months(d: datetime.date, months: int) -> datetime.date:
+    """日期前推N个自然月，月末溢出自动钳制（如 3-31 前推1月 → 2-28）"""
+    import calendar as _cal
+    _m = d.month - months
+    _y = d.year
+    while _m <= 0:
+        _m += 12
+        _y -= 1
+    return datetime.date(_y, _m, min(d.day, _cal.monthrange(_y, _m)[1]))
+
+
+def _period_returns_from_navs(navs: list) -> dict:
+    """按天天基金官方口径从净值序列计算阶段收益。
+    近1月/近3月/近1年 = 自然月/年：基准日=末日减1/3/12个自然月，取≤基准日的最近交易日净值
+    （已实测与 pingzhongdata 的 syl_1y/syl_3y/syl_1n 完全一致）；近一周f5=最近5个交易日。
+    navs=[[d,v],...] 升序，兼容 [[d,v]] 与 [{'d','v'}] 两种形状。"""
+    _out: dict = {}
     try:
-        navs = _get_fund_trend_navs(code)
+        _last = navs[-1]
+        _last_d = str(_last[0]) if not isinstance(_last, dict) else str(_last["d"])
+        _last_v = float(_last[1]) if not isinstance(_last, dict) else float(_last["v"])
+        _d0 = datetime.datetime.strptime(_last_d, "%Y-%m-%d").date()
+
+        def _vv(x):
+            return float(x[1]) if not isinstance(x, dict) else float(x["v"])
+
+        def _dd(x):
+            return str(x[0]) if not isinstance(x, dict) else str(x["d"])
+
+        for _key, _months in (("m1", 1), ("m3", 3), ("y1", 12)):
+            _tgt = _shift_months(_d0, _months).isoformat()
+            _base = None
+            for _n in navs:
+                if _dd(_n) <= _tgt:
+                    _base = _vv(_n)
+                else:
+                    break
+            if _base:
+                _out[_key] = round((_last_v / _base - 1) * 100, 4)
+        if len(navs) >= 6:
+            _p5 = _vv(navs[-6])
+            if _p5:
+                _out["f5"] = round((_last_v / _p5 - 1) * 100, 2)
+    except Exception:
+        pass
+    return _out
+
+
+def _latest_nav_ready_date() -> str:
+    """最近一个净值应已公布的交易日：今天为交易日但未到晚间发布时段(~19点)则算上一交易日"""
+    _now = datetime.datetime.now()
+    _d = _now.date()
+    if _now.hour < 19:
+        _d -= datetime.timedelta(days=1)
+    for _ in range(40):
+        if is_trading_day(_d):
+            return _d.isoformat()
+        _d -= datetime.timedelta(days=1)
+    return _d.isoformat()
+
+
+def _fresh_period_returns(code: str) -> dict | None:
+    """从共享净值缓存按官方口径重算 近1月/近3月/近1年/近一周。
+    序列未覆盖最新已公布交易日（如周末仍停在周四）时返回 None，调用方沿用缓存值。
+    只看序列末点日期、不依赖行内日期戳——跨天未重写的行也能参与。
+    结果按(code, 序列末点日期)进程内缓存：推荐表每次渲染239只×60s循环，禁止每次解析整条净值JSON。"""
+    try:
+        if not _trend_migrate_from_json() or not os.path.exists(_TREND_CACHE_PATH):
+            return None
+        _conn = _trend_db_conn()
+        _row = _conn.execute("SELECT navs FROM fund_trend WHERE code=?", (code,)).fetchone()
+        _conn.close()
+        if not _row:
+            return None
+        _navs = json.loads(_row[1])
+        if not _navs or len(_navs) < 7:
+            return None
+        _last_d = str(_navs[-1][0])
+        _cached = _FPR_CACHE.get(code)
+        if _cached and _cached[0] == _last_d:
+            return _cached[1]
+        _rets = None
+        if _last_d >= _latest_nav_ready_date():
+            _rets = _period_returns_from_navs(_navs) or None
+        _FPR_CACHE[code] = (_last_d, _rets)
+        return _rets
+    except Exception:
+        return None
+
+
+def _calendar_pct_series(navs: list, months: int) -> list | None:
+    """从净值序列构建"最近N自然月"日涨跌序列 [[d,pct],...]。
+    首点为基准日(≤末日减N自然月的最近交易日)的 0.0，累计口径与官方近N月收益完全一致，
+    折线图与表格阶段收益据此同源。兼容 [[d,v]] 与 [{'d','v'}] 两种形状。"""
+    try:
         if not navs or len(navs) < 2:
             return None
-        seg = navs[-(days + 1):]
-        out = [[seg[0]["d"], 0.0]]
-        for i in range(1, len(seg)):
-            _prev, _cur = seg[i - 1]["v"], seg[i]["v"]
-            out.append([seg[i]["d"], round((_cur - _prev) / _prev * 100, 2) if _prev else 0.0])
-        return out
+        _last = navs[-1]
+        _last_d = str(_last[0]) if not isinstance(_last, dict) else str(_last["d"])
+        _tgt = _shift_months(datetime.datetime.strptime(_last_d, "%Y-%m-%d").date(), months).isoformat()
+
+        def _dd(x):
+            return str(x[0]) if not isinstance(x, dict) else str(x["d"])
+
+        def _vv(x):
+            return float(x[1]) if not isinstance(x, dict) else float(x["v"])
+
+        _start = 0
+        for _i, _n in enumerate(navs):
+            if _dd(_n) <= _tgt:
+                _start = _i
+            else:
+                break
+        _seg = navs[_start:]
+        if len(_seg) < 2:
+            return None
+        _out = [[_dd(_seg[0]), 0.0]]
+        for _i in range(1, len(_seg)):
+            _p, _c = _vv(_seg[_i - 1]), _vv(_seg[_i])
+            _out.append([_dd(_seg[_i]), round((_c - _p) / _p * 100, 2) if _p else 0.0])
+        return _out
     except Exception:
         return None
 
@@ -1075,7 +1187,7 @@ def settle_estimate_one(code: str) -> bool:
         return False
 
 
-def settle_estimate_errors() -> None:
+def settle_estimate_errors() -> int:
     """结算估算误差：对已有估算记录的日期（含今天）每只基金独立并行拉实际净值算差异。
     净值已出的基金结算，未出的保留待下次——每只独立判断，
     不会因某只基金净值未发布而耽误其它已发布的基金（如不同基金发布时间不同）。幂等。
@@ -1098,7 +1210,7 @@ def settle_estimate_errors() -> None:
                 for _code, _est in list(_day_map.items()):
                     _tasks[(_d, _code)] = _est
             if not _tasks:
-                return
+                return 0
         # ② 相关基金集合：自选基金 ∪ 当前推荐结果（估算误差徽章只在这两处展示；不持锁）
         _relevant: set[str] = set()
         try:
@@ -1122,7 +1234,7 @@ def settle_estimate_errors() -> None:
         if _relevant:
             _tasks = {(_d, _c): _e for (_d, _c), _e in _tasks.items() if _c in _relevant}
             if not _tasks:
-                return
+                return 0
         # ③ 净值日期探测（网络，不持锁）：若今日净值普遍未发布（收盘后，最新净值日期 < 今天），
         #    跳过今日任务的结算，仅结算历史日期——避免数千无效请求占满网络。
         #    仅当今日任务规模较大时启用该"一刀切"保护；规模小（自选/推荐等少量
@@ -1147,7 +1259,7 @@ def settle_estimate_errors() -> None:
             if not _today_ready:
                 _tasks = _hist
         if not _tasks:
-            return
+            return 0
         # ④ 网络：并行拉实际净值（不持锁）
         _settled: dict[tuple[str, str], float] = {}
         with ThreadPoolExecutor(max_workers=20) as _ex:
@@ -1161,7 +1273,7 @@ def settle_estimate_errors() -> None:
                 if _actual is not None:
                     _settled[(_d, _c)] = _actual
         if not _settled:
-            return
+            return 0
         # ⑤ 短临界区：重新读最新磁盘快照，合并结算结果 + 保存（不覆盖其它进程新增）
         with _EST_ERROR_LOCK:
             _cache = _load_est_error()
@@ -1179,8 +1291,11 @@ def settle_estimate_errors() -> None:
                 if _day_map is not None and not _day_map:
                     _est_map.pop(_d, None)
             _save_est_error(_cache)
+        log.info("估算差异结算完成: %d 条", len(_settled))
+        return len(_settled)
     except Exception:
-        pass
+        log.warning("估算差异结算失败", exc_info=True)
+        return 0
 
 
 def get_est_error_summary(code: str, history_days: int = 10) -> dict | None:

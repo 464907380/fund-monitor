@@ -3510,12 +3510,12 @@ function showStockAssess(name,fullCode,code,fundCode,fundPct,fundName){
 // 走势图放大弹窗（支持近1月/近3月/近6月/近1年周期切换）
 var _trendModal = { svg:null, crosshair:null, tooltip:null, pts:[], w:400, h:200, pad:30, code:'', name:'' };
 var _TREND_RANGES = [
-  {label:'近1月', days:22},
-  {label:'近3月', days:66},
-  {label:'近6月', days:125},
-  {label:'近1年', days:250},
-  {label:'近2年', days:500},
-  {label:'近3年', days:750}
+  {label:'近1月', months:1},
+  {label:'近3月', months:3},
+  {label:'近6月', months:6},
+  {label:'近1年', months:12},
+  {label:'近2年', months:24},
+  {label:'近3年', months:36}
 ];
 function showTrendChart(el) {
   var raw = el.getAttribute('data-trend');
@@ -3542,7 +3542,7 @@ function _openTrendModal() {
   var btnHtml = '';
   for (var i = 0; i < _TREND_RANGES.length; i++) {
     var r = _TREND_RANGES[i];
-    btnHtml += '<button data-days="' + r.days + '" onclick="switchTrendRange(this,' + r.days + ')" style="margin:0 3px;padding:3px 12px;border-radius:4px;border:1px solid #444;background:rgba(255,255,255,0.04);color:#ccc;font-size:12px;cursor:pointer;">' + r.label + '</button>';
+    btnHtml += '<button data-months="' + r.months + '" onclick="switchTrendRange(this,' + r.months + ')" style="margin:0 3px;padding:3px 12px;border-radius:4px;border:1px solid #444;background:rgba(255,255,255,0.04);color:#ccc;font-size:12px;cursor:pointer;">' + r.label + '</button>';
   }
   backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:520px;width:92%;" onclick="event.stopPropagation();">'
     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
@@ -3602,7 +3602,7 @@ function _renderTrend(dates, dayVals) {
     tooltip.innerHTML = '\u79fb\u52a8\u9f20\u6807\u67e5\u770b';
   };
 }
-function switchTrendRange(btn, days) {
+function switchTrendRange(btn, months) {
   var tip = document.getElementById('trendLoadTip');
   var btns = document.querySelectorAll('#trendRangeBtns button');
   for (var i = 0; i < btns.length; i++) {
@@ -3615,7 +3615,8 @@ function switchTrendRange(btn, days) {
   btn.style.background = 'rgba(66,165,245,0.15)';
   if (tip) tip.textContent = '\u52a0\u8f7d\u4e2d\u2026';
   if (!_trendModal.code) { if (tip) tip.textContent = '\u7f3a\u5c11\u57fa\u91d1\u4ee3\u7801\uff0c\u65e0\u6cd5\u5207\u6362\u5468\u671f'; return; }
-  fetch(API + '/api/fund-trend?code=' + encodeURIComponent(_trendModal.code) + '&days=' + days + '&_t=' + Date.now())
+  // months=自然月窗口，累计与表格"近N月/年"阶段收益同口径（服务端按官方基准日切窗）
+  fetch(API + '/api/fund-trend?code=' + encodeURIComponent(_trendModal.code) + '&months=' + months + '&_t=' + Date.now())
     .then(function(r){ return r.json(); })
     .then(function(d){
       if (!d.ok) { if (tip) tip.textContent = '\u83b7\u53d6\u5931\u8d25\uff1a' + (d.error || ''); return; }

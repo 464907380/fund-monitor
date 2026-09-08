@@ -480,6 +480,20 @@ def _load_saved_recommend_data() -> list[dict]:
             _src = r.get("_td_src", "")
             if _src:
                 entry["_td_src"] = _src
+            # 阶段收益重算：结果文件里的 m1/m3/y1/f5 冻结于最近一次全量评分，剧烈波动
+            # 基金数日即严重失真；共享净值缓存覆盖最新收盘日时按官方口径(自然月/年)重算，
+            # 下方的展示时重评分也随之使用新值（评分+展示同源）。未覆盖则沿用缓存值
+            try:
+                from fund_utils import _fresh_period_returns as _fpr
+                _fresh_rets = _fpr(r.get("code", ""))
+                if _fresh_rets:
+                    for _rk in ("m1", "m3", "y1"):
+                        if _rk in _fresh_rets:
+                            entry[_rk] = _fresh_rets[_rk]
+                    if "f5" in _fresh_rets:
+                        entry["f5"] = f"{_fresh_rets['f5']:+.1f}%"
+            except Exception:
+                pass
             # 透传多窗口指标（供维度按窗口评分/展示：max_dd_1y 等）
             for _wd in ("max_dd", "volatility", "max_loss_days", "sharpe", "sortino",
                         "calmar", "recovery", "win_rate", "profit_ratio", "annual_return"):

@@ -18,7 +18,7 @@ import logging
 
 # 同目录模块
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fund_utils import read_all_heartbeats, read_heartbeat, is_heartbeat_alive, write_heartbeat, update_heartbeat, clear_heartbeat, heartbeat_age, is_trading_day, HISTORY_DIR, setup_log, _get_fund_name, _get_fund_trend_navs, _set_fund_trend_navs
+from fund_utils import read_all_heartbeats, read_heartbeat, is_heartbeat_alive, write_heartbeat, update_heartbeat, clear_heartbeat, heartbeat_age, is_trading_day, HISTORY_DIR, setup_log, _get_fund_name, _get_fund_trend_navs, _set_fund_trend_navs, _calendar_pct_series
 from config import CFG, api_url, get_timeout, get_config
 
 log = logging.getLogger("fund_server")
@@ -51,7 +51,12 @@ def _trigger_settle_estimates() -> None:
     def _run() -> None:
         try:
             from fund_utils import settle_estimate_errors
-            settle_estimate_errors()
+            _settled = settle_estimate_errors()
+            if _settled:
+                global _fund_table_cache
+                _fund_table_cache = None
+                _recommend_table_cache["data"] = None
+                log.info("估算差异已更新 %d 条，清空表格缓存", _settled)
         finally:
             global _est_settling
             with _est_settle_lock:
@@ -87,9 +92,14 @@ def _trigger_backfill_estimates() -> None:
     def _run() -> None:
         try:
             from fund_utils import backfill_estimate_errors
-            backfill_estimate_errors(days=10)
+            _filled = backfill_estimate_errors(days=10)
+            if _filled:
+                global _fund_table_cache
+                _fund_table_cache = None
+                _recommend_table_cache["data"] = None
+                log.info("估算差异历史回填 %d 条，清空表格缓存", _filled)
         except Exception:
-            pass
+            log.warning("估算差异历史回填失败", exc_info=True)
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -1842,6 +1852,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     try:
                         cached = _rec_cache.get(code)
                         if cached:
+                            # 阶段收益重算：结果文件里的 m1/m3/y1/f5 冻结于最近一次全量评分，
+                            # 剧烈波动基金数日即严重失真（如001437表格-33% vs 官方+15%）。共享净值
+                            # 缓存覆盖最新收盘日时按官方口径(自然月/年)重算；未覆盖则沿用缓存值
+                            from fund_utils import _fresh_period_returns as _fpr
+                            _fresh_rets = _fpr(code)
+                            if _fresh_rets:
+                                for _rk in ("m1", "m3", "y1"):
+                                    if _rk in _fresh_rets:
+                                        cached[_rk] = _fresh_rets[_rk]
+                                if "f5" in _fresh_rets:
+                                    cached["f5"] = f"{_fresh_rets['f5']:+.1f}%"
                             # ── 推荐缓存命中：td值始终实时刷新，其他数据复用缓存 ──
                             _td, _td_src = _parse_real_time(code)
                             if _td is None:
@@ -1886,21 +1907,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             # 净值走势：内嵌序列必须覆盖到最近收盘日(_trend_min_ok)才直接用——
                             # 推荐结果文件里的 _trend 可能缺最近收盘日甚至整月断尾
                             # （评分复用旧缓存/分页拉取丢最新页），原样画图再拼"今天"会出现断层。
-                            # 不满足时依次：共享净值缓存本地重建 → 网络拉取近3月
-                            from fund_utils import _pct_series_from_navs
+                            # 不满足时依次：共享净值缓存按近3自然月重建 → 网络拉取后重建
+                            from fund_utils import _calendar_pct_series as _cps, _get_fund_trend_navs as _gtn
                             _trend = cached.get("_trend")
-                            if _trend and len(_trend) >= 66 and str(_trend[-1][0]) >= _trend_min_ok:
+                            if _trend and len(_trend) >= 55 and str(_trend[-1][0]) >= _trend_min_ok:
                                 row["_trend"] = _trend
                             else:
-                                _rebuilt = _pct_series_from_navs(code)
+                                _db_navs = _gtn(code)
+                                _rebuilt = _cps(_db_navs, 3) if _db_navs else None
                                 if _rebuilt and len(_rebuilt) >= 2 and str(_rebuilt[-1][0]) >= _trend_min_ok:
                                     row["_trend"] = _rebuilt
                                 elif code:
                                     try:
-                                        _nav_data = _fetch_nav_from_lsjz(code, max_pages=4)  # 66条≈4页(近3月)
+                                        _nav_data = _fetch_nav_from_lsjz(code, max_pages=4)  # 80条覆盖近3自然月
                                         if _nav_data and len(_nav_data) >= 2:
-                                            _trend_list = [[_nav_data[0]["d"], 0.0]] + [[_nav_data[i]["d"], round((_nav_data[i]["v"] - _nav_data[i-1]["v"]) / _nav_data[i-1]["v"] * 100, 2)] for i in range(1, len(_nav_data))]
-                                            row["_trend"] = _trend_list
+                                            row["_trend"] = _cps(_nav_data, 3)
                                     except Exception as _te:
                                         log.debug("拉取走势图失败 %s: %s", code, _te)
                             # 追加今日实时涨跌到走势图末尾（仅当序列已覆盖到最近收盘日，防缺中间日断层）
@@ -1960,12 +1981,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "inst": d.get("inst"),
                             "td": d.get("td"), "_td_src": _td_src,
                         }
-                        # 近20日净值走势
+                        # 近3自然月净值走势（与官方近3月口径一致，内嵌弹窗与周期按钮同源）
                         if len(navs) >= 2:
-                            _trend_navs = navs[-66:]  # 近3月(66交易日)
-                            row["_trend"] = [[_trend_navs[0]["d"], 0.0]] + [[_trend_navs[i]["d"], round((_trend_navs[i]["v"] - _trend_navs[i-1]["v"]) / _trend_navs[i-1]["v"] * 100, 2)] for i in range(1, len(_trend_navs))]
+                            row["_trend"] = _calendar_pct_series(navs, 3)
                             # 追加今日实时涨跌到走势图末尾（仅当序列已覆盖到最近收盘日，防缺中间日断层）
-                            if td is not None and str(row["_trend"][-1][0]) >= _trend_min_ok:
+                            if td is not None and row.get("_trend") and str(row["_trend"][-1][0]) >= _trend_min_ok:
                                 row["_trend"].append((datetime.date.today().isoformat(), round(td, 2)))
                         # 直接传完整数据，窗口维度键（如 max_dd_1y）可被取到
                         score, details, skipped = calc_score_detail(d)
@@ -2048,29 +2068,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/fund-trend":
-            """按周期返回基金净值走势（日涨跌序列），供前端折线图切换近1月/3月/6月/1年"""
+            """按周期返回基金净值走势（日涨跌序列），供前端折线图切换周期。
+            months=N → 最近N自然月（口径与官方近N月收益一致，累计=表格阶段收益）；
+            days=N → 最近N个交易日（兼容旧调用）。"""
             try:
                 code = params.get("code", [""])[0].strip()
                 days = int(params.get("days", ["250"])[0] or 250)
                 days = max(2, min(days, 800))
+                _months = 0
+                try:
+                    _months = max(0, min(int(params.get("months", ["0"])[0] or 0), 36))
+                except ValueError:
+                    _months = 0
                 if not re.fullmatch(r"\d{6}", code):
                     self._send(*_json_response({"ok": False, "error": "code 格式错误"}, 400))
                     return
+                # 自然月窗口需要的历史行数（约21个交易日/月），不足则强制重拉
+                _need_rows = max(days, _months * 21 + 2) if _months else days
                 navs = _trend_full(code)
-                if len(navs) < days:
+                if len(navs) < _need_rows:
                     # 缓存数据不足请求周期（如旧缓存只有近1年）→ 强制重新拉取并升级缓存
                     _trend_full_cache.pop(code, None)
                     navs = _trend_full(code, force=True)
                 if not navs or len(navs) < 2:
                     self._send(*_json_response({"ok": True, "d": [], "v": []}))
                     return
-                navs = navs[-days:]
-                dates = [n["d"] for n in navs]
-                vals: list[float] = [0.0]
-                for i in range(1, len(navs)):
-                    _prev = navs[i - 1]["v"]
-                    _cur = navs[i]["v"]
-                    vals.append(round((_cur - _prev) / _prev * 100, 2) if _prev else 0.0)
+                if _months:
+                    _series = _calendar_pct_series(navs, _months)
+                    if not _series or len(_series) < 2:
+                        self._send(*_json_response({"ok": True, "d": [], "v": []}))
+                        return
+                    dates = [str(_p[0]) for _p in _series]
+                    vals = [float(_p[1]) for _p in _series]
+                else:
+                    navs = navs[-days:]
+                    dates = [n["d"] for n in navs]
+                    vals: list[float] = [0.0]
+                    for i in range(1, len(navs)):
+                        _prev = navs[i - 1]["v"]
+                        _cur = navs[i]["v"]
+                        vals.append(round((_cur - _prev) / _prev * 100, 2) if _prev else 0.0)
                 self._send(*_json_response({"ok": True, "d": dates, "v": vals, "period": len(dates)}))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
