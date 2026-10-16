@@ -476,6 +476,10 @@ var _isTradingTime = false;
 
 // ── 大盘指数看板 ──
 var _marketTimer = null;
+var _marketIndicesRequestSeq = 0;
+var _marketTrendRequestSeq = 0;
+var _latestMarketIndices = [];
+var _latestMarketIsTrading = false;
 function loadMarketIndices() {
   // 收盘后（≥15:00）停止大盘定时刷新
   var _nowH = new Date().getHours();
@@ -484,8 +488,12 @@ function loadMarketIndices() {
     _marketTimer = null;
     return;
   }
+  var requestSeq = ++_marketIndicesRequestSeq;
   fetch(API + '/api/market-indices?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
+    if (requestSeq !== _marketIndicesRequestSeq) return;
     if (!d.ok || !d.indices || !d.indices.length) { return; }  // 单次失败保留现有看板，避免折线图/看板消失
+    _latestMarketIndices = d.indices;
+    _latestMarketIsTrading = d.is_trading === true;
     document.getElementById('marketBoard').style.display = '';
     var container = document.getElementById('marketIndices');
     var timeEl = document.getElementById('marketTime');
@@ -555,8 +563,35 @@ function _parseTradingOffset(tStr) {
   return 120 + (mins - 780);      // 13:00-15:00
 }
 function _renderMarketSparklines() {
+  var requestSeq = ++_marketTrendRequestSeq;
   fetch(API + '/api/market-trends?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
+    if (requestSeq !== _marketTrendRequestSeq) return;
     if (!d.ok || !d.trends) return;
+    if (_latestMarketIsTrading) {
+      var liveQuotes = {};
+      _latestMarketIndices.forEach(function(idx){ liveQuotes[idx.symbol] = idx; });
+      var now = new Date();
+      var nowText = ('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2);
+      var currentOffset = _parseTradingOffset(nowText);
+      d.trends.forEach(function(t){
+        var quote = liveQuotes[t.symbol];
+        if (!quote || typeof quote.price !== 'number' || !isFinite(quote.price)) return;
+        var livePrice = quote.price;
+        t.current_price = livePrice;
+        if (typeof quote.prev_close === 'number' && quote.prev_close > 0) {
+          t.pre_close = quote.prev_close;
+        }
+        if (t.points && t.points.length) {
+          var last = t.points[t.points.length - 1];
+          if (last.offset >= currentOffset) {
+            last.close = livePrice;
+          } else {
+            t.points.push({close: livePrice, offset: currentOffset});
+          }
+          t.closes = t.points.map(function(point){ return point.close; });
+        }
+      });
+    }
     _marketTrendData = d.trends;
     var containers = document.querySelectorAll('.marketSparkline');
     for (var i = 0; i < d.trends.length; i++) {

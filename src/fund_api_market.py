@@ -79,6 +79,7 @@ def _api_market_indices_impl() -> dict:
                 chg_pct = (chg_pts / prev_close * 100) if prev_close else 0
                 indices.append({
                     "name": name, "symbol": symbol, "price": price,
+                    "prev_close": prev_close,
                     "change_points": round(chg_pts, 2),
                     "change_pct": round(chg_pct, 2),
                 })

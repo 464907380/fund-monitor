@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-import fund_api_market
+from src import fund_api_market
 
 
 class TestMarketTrends(unittest.TestCase):
@@ -58,6 +58,10 @@ class TestMarketTrends(unittest.TestCase):
         self.assertEqual(
             [item["symbol"] for item in response["indices"]],
             symbols,
+        )
+        self.assertEqual(
+            [item["prev_close"] for item in response["indices"]],
+            [100.0, 100.0, 100.0],
         )
 
 

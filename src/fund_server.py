@@ -2158,7 +2158,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ".js": "application/javascript; charset=utf-8",
             ".css": "text/css; charset=utf-8",
         }.get(ext, "application/octet-stream")
-        self._send(200, {"Content-Type": ctype}, data)
+        self._send(200, {"Content-Type": ctype, "Cache-Control": "no-store"}, data)
 
     def do_POST(self):
         self._req_start = time.time()
