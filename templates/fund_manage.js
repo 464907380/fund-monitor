@@ -548,10 +548,13 @@ function loadMarketIndices() {
     // 加载分时折线图（K线由独立低频定时器刷新，不随指数更新连带，避免频繁请求）
     _renderMarketSparklines();
     _paintMarketKlines();
+    _syncMarketTrendWithLiveIndices();
+    _refreshOpenMarketTrend();
   }).catch(function(){});
 }
 /** 渲染大盘分时折线图 */
 var _marketTrendData = [];
+var _activeMarketTrendIndex = -1;
 /** 解析交易时间偏移量：09:30→0, 11:30→120, 13:00→120, 15:00→240 */
 function _parseTradingOffset(tStr) {
   var m = tStr.match(/(\d{2}):(\d{2})/);
@@ -562,37 +565,48 @@ function _parseTradingOffset(tStr) {
   if (mins < 780) return 120;     // 11:30-13:00 午休
   return 120 + (mins - 780);      // 13:00-15:00
 }
+function _syncMarketTrendWithLiveIndices() {
+  if (!_latestMarketIsTrading || !_marketTrendData.length) return;
+  var liveQuotes = {};
+  _latestMarketIndices.forEach(function(idx){ liveQuotes[idx.symbol] = idx; });
+  var now = new Date();
+  var pad2 = function(value){ return ('0' + value).slice(-2); };
+  var nowText = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+  var dateText = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+  var timestamp = dateText + ' ' + nowText + ':00';
+  var currentOffset = _parseTradingOffset(nowText);
+  _marketTrendData.forEach(function(t){
+    var quote = liveQuotes[t.symbol];
+    if (!quote || typeof quote.price !== 'number' || !isFinite(quote.price)) return;
+    t.current_price = quote.price;
+    if (typeof quote.prev_close === 'number' && quote.prev_close > 0) {
+      t.pre_close = quote.prev_close;
+    }
+    if (t.points && t.points.length) {
+      var last = t.points[t.points.length - 1];
+      if (last.offset >= currentOffset) {
+        last.close = quote.price;
+        last.t = timestamp;
+      } else {
+        t.points.push({t: timestamp, close: quote.price, offset: currentOffset});
+      }
+      t.closes = t.points.map(function(point){ return point.close; });
+    }
+  });
+}
+function _refreshOpenMarketTrend() {
+  var backdrop = document.getElementById('trendBackdrop');
+  if (_activeMarketTrendIndex >= 0 && backdrop && backdrop.style.display === 'flex') {
+    showMarketTrend(_activeMarketTrendIndex);
+  }
+}
 function _renderMarketSparklines() {
   var requestSeq = ++_marketTrendRequestSeq;
   fetch(API + '/api/market-trends?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
     if (requestSeq !== _marketTrendRequestSeq) return;
     if (!d.ok || !d.trends) return;
-    if (_latestMarketIsTrading) {
-      var liveQuotes = {};
-      _latestMarketIndices.forEach(function(idx){ liveQuotes[idx.symbol] = idx; });
-      var now = new Date();
-      var nowText = ('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2);
-      var currentOffset = _parseTradingOffset(nowText);
-      d.trends.forEach(function(t){
-        var quote = liveQuotes[t.symbol];
-        if (!quote || typeof quote.price !== 'number' || !isFinite(quote.price)) return;
-        var livePrice = quote.price;
-        t.current_price = livePrice;
-        if (typeof quote.prev_close === 'number' && quote.prev_close > 0) {
-          t.pre_close = quote.prev_close;
-        }
-        if (t.points && t.points.length) {
-          var last = t.points[t.points.length - 1];
-          if (last.offset >= currentOffset) {
-            last.close = livePrice;
-          } else {
-            t.points.push({close: livePrice, offset: currentOffset});
-          }
-          t.closes = t.points.map(function(point){ return point.close; });
-        }
-      });
-    }
     _marketTrendData = d.trends;
+    _syncMarketTrendWithLiveIndices();
     var containers = document.querySelectorAll('.marketSparkline');
     for (var i = 0; i < d.trends.length; i++) {
       var t = d.trends[i];
@@ -637,6 +651,7 @@ function _renderMarketSparklines() {
         + '</svg>';
       if (containers[i]) containers[i].innerHTML = svg;
     }
+    _refreshOpenMarketTrend();
   }).catch(function(){});
 }
 /** 渲染大盘30日K线（迷你蜡烛图） */
@@ -804,6 +819,7 @@ function showMarketKline(idx) {
 }
 /** 大盘分时折线图弹窗 */
 function showMarketTrend(idx) {
+  _activeMarketTrendIndex = idx;
   var t = _marketTrendData[idx];
   if (!t) return;
   var ptsData = t.points || t.closes.map(function(c, i){ return {close: c, offset: i / (t.closes.length-1) * 240}; });
@@ -826,7 +842,7 @@ function showMarketTrend(idx) {
     var off = ptsData[i].offset !== undefined ? ptsData[i].offset : i / (ptsData.length - 1) * maxOff;
     var x = pad + off / maxOff * cw;
     var y = pad + ch - (closes[i] - mn) / range * ch;
-    pts.push({x: x, y: y, idx: i, val: closes[i], off: off});
+    pts.push({x: x, y: y, idx: i, val: closes[i], off: off, time: ptsData[i].t || ''});
   }
   var basePrice = t.pre_close || closes[0];
   // 用实时现价判定颜色，与显示数值一致
@@ -852,14 +868,14 @@ function showMarketTrend(idx) {
     backdrop = document.createElement('div');
     backdrop.id = 'trendBackdrop';
     backdrop.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:99998;display:flex;align-items:center;justify-content:center;';
-    backdrop.onclick = function(){ backdrop.style.display = 'none'; };
+    backdrop.onclick = function(){ backdrop.style.display = 'none'; _activeMarketTrendIndex = -1; };
     document.body.appendChild(backdrop);
   }
   backdrop.style.display = 'flex';
   backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:550px;width:90%;" onclick="event.stopPropagation();">'
     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
     + '<span style="color:#e0e0e0;font-size:15px;font-weight:600;">' + name + ' - 今日分时走势</span>'
-    + '<span onclick="document.getElementById(\'trendBackdrop\').style.display=\'none\'" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
+    + '<span onclick="document.getElementById(\'trendBackdrop\').style.display=\'none\';_activeMarketTrendIndex=-1;" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
     + '<div id="mktTooltip" style="text-align:center;font-size:13px;color:#e0e0e0;min-height:22px;margin-bottom:6px;">\u79fb\u52a8\u9f20\u6807\u67e5\u770b\u8be6\u60c5</div>'
     + svgHtml + '</div>';
   var svg = document.getElementById('mktTrendSvg');
@@ -878,15 +894,7 @@ function showMarketTrend(idx) {
     var pct = openVal ? (chg / openVal * 100) : 0;
     var sign = chg >= 0 ? '+' : '';
     var color = chg >= 0 ? '#ef5350' : '#66bb6a';
-    // 用offset反推时间
-    var _off = nearest.off;
-    var _hh, _mm;
-    if (_off <= 120) {
-      _hh = 9; _mm = 30 + _off;
-    } else {
-      _hh = 13; _mm = _off - 120;
-    }
-    var timeStr = ('0' + _hh).slice(-2) + ':' + ('0' + _mm).slice(-2);
+    var timeStr = nearest.time ? nearest.time.slice(11, 16) : '';
     tooltip.innerHTML = '<span style="color:#aaa;">' + timeStr + '</span> '
       + '<span style="font-family:Consolas;color:#e0e0e0;">' + nearest.val.toFixed(2) + '</span> '
       + '<span style="font-family:Consolas;color:' + color + ';font-weight:600;">' + sign + chg.toFixed(2) + '</span> '
