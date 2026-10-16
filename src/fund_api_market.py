@@ -12,7 +12,7 @@ from fund_utils import fetch, fetch_bytes, is_trading_day, log
 
 
 # ── 大盘数据短缓存：新浪接口慢(2-23s)且偶发超时，页面每次刷新/轮询重复打新浪
-#    会让看板变慢甚至消失。盘中短 TTL(指数15s/分时30s/K线60s)，盘后数据固定用 300s。──
+#    会让看板变慢甚至消失。盘中短 TTL(指数15s/分时15s/K线60s)，盘后数据固定用 300s。──
 _MARKET_CACHE: dict[str, tuple[float, dict]] = {}
 _MARKET_CACHE_LOCK = threading.Lock()
 
@@ -68,6 +68,7 @@ def _api_market_indices_impl() -> dict:
                 parts = line.split('"')
                 if len(parts) < 2:
                     continue
+                symbol = line.partition("=")[0].rsplit("_", 1)[-1].strip()
                 fields = parts[1].split(",")
                 if len(fields) < 30:
                     continue
@@ -77,7 +78,7 @@ def _api_market_indices_impl() -> dict:
                 chg_pts = price - prev_close
                 chg_pct = (chg_pts / prev_close * 100) if prev_close else 0
                 indices.append({
-                    "name": name, "price": price,
+                    "name": name, "symbol": symbol, "price": price,
                     "change_points": round(chg_pts, 2),
                     "change_pct": round(chg_pct, 2),
                 })
@@ -121,7 +122,7 @@ def _fetch_pre_close(sym: str, ref_day: str) -> float | None:
 
 def api_market_trends() -> dict:
     """大盘指数当日5分钟K线数据（用于画分时折线图，带短缓存）"""
-    return _market_cached("trends", 30, _api_market_trends_impl)
+    return _market_cached("trends", 15, _api_market_trends_impl)
 
 
 def _api_market_trends_impl() -> dict:
@@ -134,6 +135,12 @@ def _api_market_trends_impl() -> dict:
             ("sz399001", "深证成指"),
             ("sz399006", "创业板指"),
         ]
+        live_data = api_market_indices()
+        live_prices = {
+            item["symbol"]: item["price"]
+            for item in live_data.get("indices", [])
+            if item.get("symbol") and item.get("price", 0) > 0
+        } if live_data.get("ok") and live_data.get("is_trading") else {}
         result = []
         for sym, name in symbols:
             url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
@@ -161,14 +168,28 @@ def _api_market_trends_impl() -> dict:
                 close = float(p.get("close", 0))
                 off = _trading_offset(day_str)
                 pt_list.append({"t": day_str, "close": close, "offset": off})
+            current_price = live_prices.get(sym)
+            if current_price is not None and pt_list:
+                current_offset = max(
+                    pt_list[-1]["offset"],
+                    min(240, _trading_offset(now.strftime("%Y-%m-%d %H:%M:%S"))),
+                )
+                pt_list.append({
+                    "t": now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "close": current_price,
+                    "offset": current_offset,
+                })
             closes = [pt["close"] for pt in pt_list]
-            result.append({
+            trend = {
                 "name": name,
                 "symbol": sym,
                 "closes": closes,
                 "points": pt_list,
                 "pre_close": pre_close,
-            })
+            }
+            if current_price is not None and pt_list:
+                trend["current_price"] = current_price
+            result.append(trend)
         return {"ok": True, "trends": result}
     except Exception as e:
         log.error("/api/market-trends 异常", exc_info=True)
