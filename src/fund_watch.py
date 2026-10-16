@@ -719,6 +719,12 @@ def get_scoring_data(code: str, quick: bool = False) -> dict:
 
     # 2. 获取净值历史（LSJZ API, 根据启用维度动态决定页数）
     max_pages = _required_nav_pages()
+    # 缓存至少要覆盖当前评分维度的最长窗口；旧逻辑只要求250条，
+    # 会让721条净值被当成完整缓存，导致近3年收益(需要728条)永久缺失。
+    _required_rows = 250
+    for _dim_name, _scorer, _weight, _desc in SCORE_DIMS:
+        if _weight > 0:
+            _required_rows = max(_required_rows, _DIM_LOOKBACK.get(_dim_name, 0))
     full_nav = None
     # 磁盘净值缓存三级策略（推荐评分 _score_one / 折线图已写入）：
     #   ① 当天缓存 → 直接命中（O(1) 本地）
@@ -732,10 +738,10 @@ def get_scoring_data(code: str, quick: bool = False) -> dict:
             _old_navs = [{"d": _dd, "v": _vv} for _dd, _vv in _entry["navs"]]
             if _entry.get("date") == today:
                 # ① 当天缓存直接命中
-                if len(_old_navs) >= 250:
+                if len(_old_navs) >= _required_rows:
                     full_nav = _old_navs
                     d["_nav_src"] = "cache"
-            elif len(_old_navs) >= 250:
+            elif len(_old_navs) >= _required_rows:
                 # ② 跨天增量更新：按缓存缺口动态算页数拉取合并（缺口大/长假自动多拉几页，
                 #    不必全量 38 页重拉）。增量失败(限频/网络)时直接复用旧缓存，不回退全量。
                 #    QDII/港股(quick)净值滞后(T+2)，直接用缓存评分不拉增量，避免接口慢卡顿
@@ -806,6 +812,12 @@ def get_scoring_data(code: str, quick: bool = False) -> dict:
     if full_nav:
         d["full_nav"] = full_nav
         d["nav"] = full_nav  # 完整净值数据
+        if len(full_nav) >= _required_rows:
+            try:
+                from fund_utils import _set_fund_trend_navs
+                _set_fund_trend_navs(code, full_nav[-800:])
+            except Exception:
+                pass
         # 计算风险指标
         metrics = _calc_nav_metrics(full_nav)
         d.update(metrics)
