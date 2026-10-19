@@ -74,6 +74,23 @@ class TestAddToFundList:
         assert "不存在" in captured.out
 
 
+def test_score_hash_tracks_curve_mode_and_points(monkeypatch):
+    """评分模式或曲线变化后，不复用旧评分缓存"""
+    import fund_recommend as fr
+    import fund_scoring as fs
+
+    monkeypatch.setattr(fs, "_CURVE_MODE", "absolute")
+    monkeypatch.setattr(fs, "_DIM_CURVES", {"m1": {"points": [[0, 40], [10, 70]]}})
+    absolute_hash = fr._score_hash()
+
+    monkeypatch.setattr(fs, "_CURVE_MODE", "relative")
+    assert fr._score_hash() != absolute_hash
+
+    monkeypatch.setattr(fs, "_CURVE_MODE", "absolute")
+    monkeypatch.setattr(fs, "_DIM_CURVES", {"m1": {"points": [[0, 20], [10, 90]]}})
+    assert fr._score_hash() != absolute_hash
+
+
 def test_print_results(capsys):
     """_print_results 输出格式正确"""
     from fund_recommend import _print_results

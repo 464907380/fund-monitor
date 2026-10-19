@@ -1148,23 +1148,23 @@ _CAT_ORDER = ['perf','risk','quality','other'];
 // ── 20 个维度的默认评分曲线断点 ──────────────
 // 与 fund_scoring.py 的 _DEFAULT_CURVES 保持一致
 _DEFAULT_CURVES = {
-  y1:              [[0,0], [20,50], [50,80], [100,100]],
-  m3:              [[0,0], [10,50], [30,80], [60,100]],
-  m1:              [[0,0], [5,50], [15,80], [30,100]],
-  f5:              [[0,0], [5,70], [10,100]],
-  sy6:             [[0,10], [20,60], [50,90], [100,100]],
-  sy2:             [[0,0], [30,20], [60,40], [100,70], [200,100]],
-  sy3:             [[0,0], [30,20], [60,40], [100,70], [200,100]],
-  annual_return:   [[0,0], [5,20], [15,60], [30,90], [60,100]],
-  sharpe:          [[0,0], [0.5,30], [1,70], [1.5,100]],
-  sortino:         [[0,0], [0.5,20], [1,60], [2,100]],
-  profit_ratio:    [[0,0], [1,20], [2,100]],
-  win_rate:        [[30,10], [50,40], [70,100]],
-  recovery:        [[0,0], [5,20], [20,60], [50,100]],
-  max_dd:          [[0,90], [16.67,90], [20,86], [50,50], [75,20], [91.67,0]],
-  volatility:      [[10,100], [20,80], [40,40], [60,0]],
-  calmar:          [[0,0], [0.3,20], [1,60], [3,100]],
-  max_loss_days:   [[3,100], [7,80], [15,40], [30,0]],
+  y1:              [[-40,0], [-20,15], [-10,25], [0,40], [5,55], [10,68], [20,82], [35,93], [50,100]],
+  m3:              [[-40,0], [-20,12], [-10,25], [0,40], [5,55], [10,68], [20,82], [35,93], [50,100]],
+  m1:              [[-25,0], [-15,12], [-8,25], [0,40], [3,55], [6,68], [12,83], [20,95], [30,100]],
+  f5:              [[-15,0], [-8,12], [-3,25], [0,40], [1,55], [3,72], [5,86], [8,96], [12,100]],
+  sy6:             [[-50,0], [-25,12], [-10,25], [0,40], [8,55], [18,70], [35,85], [60,96], [80,100]],
+  sy2:             [[-60,0], [-25,15], [0,35], [25,55], [50,72], [100,90], [200,100]],
+  sy3:             [[-80,0], [-30,15], [0,35], [40,55], [80,72], [150,90], [250,100]],
+  annual_return:   [[-30,0], [-15,12], [-5,28], [0,40], [5,55], [10,70], [20,85], [35,96], [50,100]],
+  sharpe:          [[-1,0], [0,25], [0.5,45], [1,65], [1.5,82], [2,92], [3,100]],
+  sortino:         [[-1,0], [0,25], [0.5,45], [1,65], [1.5,82], [2,92], [3,100]],
+  profit_ratio:    [[0,0], [0.5,15], [1,50], [1.5,70], [2,85], [3,100]],
+  win_rate:        [[30,0], [40,12], [45,28], [50,48], [55,68], [60,84], [65,94], [70,100]],
+  recovery:        [[-2,0], [0,25], [0.5,45], [1,65], [1.5,78], [2,88], [3,96], [5,100]],
+  max_dd:          [[0,100], [5,90], [10,75], [15,60], [20,45], [30,25], [45,10], [60,0]],
+  volatility:      [[5,100], [10,90], [15,75], [20,58], [30,35], [45,12], [60,0]],
+  calmar:          [[-2,0], [0,25], [0.5,45], [1,65], [1.5,80], [2,90], [3,97], [5,100]],
+  max_loss_days:   [[0,100], [3,85], [5,70], [8,50], [12,30], [20,10], [30,0]],
   rate:            [[0,100], [0.15,80], [0.5,40], [1.5,0]],
   scale:           [[0,0], [1,70], [20,100], [50,70], [100,30]],
   institutional:   [[5,10], [30,50], [60,90]],
@@ -1172,8 +1172,23 @@ _DEFAULT_CURVES = {
 };
 
 // 把后端返回的 curve 转成 JS 断点数组，没有则用默认
+var _scoringCurveMode = 'absolute';
+var _storedDimCurvesByKey = {};
+function _updateCurveModeUi() {
+  var select = document.getElementById('scoringCurveMode');
+  var hint = document.getElementById('curveModeHint');
+  if (select) select.value = _scoringCurveMode;
+  if (!hint) return;
+  var hints = {
+    absolute: '固定质量锚点，分数不随当前推荐样本池变化。',
+    relative: '按当前推荐与自选样本映射分位，样本变化会改变分数。',
+    custom_absolute: '使用手工曲线按固定标准评分，不随样本池变化。'
+  };
+  hint.textContent = hints[_scoringCurveMode] || hints.absolute;
+}
+
 function _getCurvePoints(dimKey, serverCurve) {
-  if (serverCurve && serverCurve.points && serverCurve.points.length >= 2) {
+  if (_scoringCurveMode !== 'absolute' && serverCurve && serverCurve.points && serverCurve.points.length >= 2) {
     return serverCurve.points;
   }
   var def = _DEFAULT_CURVES[dimKey];
@@ -1181,16 +1196,27 @@ function _getCurvePoints(dimKey, serverCurve) {
 }
 
 
-async function loadDims(customDims) {
+async function loadDims(customDims, customMode) {
   var dims;
   if (customDims) {
     dims = customDims;
+    if (customMode) _scoringCurveMode = customMode;
+    _storedDimCurvesByKey = {};
+    dims.forEach(function(dim){
+      if (dim.curve && dim.curve.points) _storedDimCurvesByKey[dim.key] = JSON.parse(JSON.stringify(dim.curve));
+    });
   } else {
     const r = await fetch(API + '/api/dims');
     const d = await r.json();
     if (!d.ok || !d.dims) return;
     dims = d.dims;
+    _scoringCurveMode = ['absolute', 'relative', 'custom_absolute'].indexOf(d.curve_mode) >= 0 ? d.curve_mode : 'absolute';
+    _storedDimCurvesByKey = {};
+    dims.forEach(function(dim){
+      if (dim.curve && dim.curve.points) _storedDimCurvesByKey[dim.key] = JSON.parse(JSON.stringify(dim.curve));
+    });
   }
+  _updateCurveModeUi();
   const el = document.getElementById('dimsList');
   if (!el) return;
   const allKeys = ['y1','m3','m1','sharpe','win_rate','profit_ratio','sortino','recovery','sy6','sy3','max_dd','rate','scale','annual_return','institutional','f5','sy2','volatility','calmar','max_loss_days'];
@@ -1231,11 +1257,11 @@ async function loadDims(customDims) {
           + '</tr>'
           + '<tr class="curve-edit-row" style="display:none;background:rgba(255,255,255,0.02);">'
           + '<td colspan="7" style="padding:6px 12px;">'
-          + '<div style="font-size:11px;color:#888;margin-bottom:4px;">评分曲线断点（输入值 → 得分）</div>'
+          + '<div style="font-size:11px;color:#888;margin-bottom:4px;">评分曲线断点（输入值 → 得分）；编辑后使用自定义绝对曲线</div>'
           + '<div style="display:flex;gap:12px;align-items:flex-start;">'
           + '<table style="border-collapse:collapse;font-size:11px;" id="curve-tbl-' + dim.key + '">'
           + pts.map(function(p, j) {
-            return '<tr><td style="padding:2px 4px;"><input type="number" step="any" value="' + p[0] + '" style="width:70px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markDimsDirty();drawCurvePreview(\'' + dim.key + '\')"> →</td><td style="padding:2px 4px;"><input type="number" step="any" value="' + p[1] + '" style="width:60px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markDimsDirty();drawCurvePreview(\'' + dim.key + '\')"></td><td style="padding:2px 4px;">' + (j > 0 ? '<button onclick="this.closest(\'tr\').remove();markDimsDirty();drawCurvePreview(\'' + dim.key + '\')" style="background:none;border:none;color:#ef5350;cursor:pointer;font-size:12px;">✖</button>' : '') + '</td></tr>';
+            return '<tr><td style="padding:2px 4px;"><input type="number" step="any" value="' + p[0] + '" style="width:70px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markCurveDirty();drawCurvePreview(\'' + dim.key + '\')"> →</td><td style="padding:2px 4px;"><input type="number" step="any" value="' + p[1] + '" style="width:60px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markCurveDirty();drawCurvePreview(\'' + dim.key + '\')"></td><td style="padding:2px 4px;">' + (j > 0 ? '<button onclick="this.closest(\'tr\').remove();markCurveDirty();drawCurvePreview(\'' + dim.key + '\')" style="background:none;border:none;color:#ef5350;cursor:pointer;font-size:12px;">✖</button>' : '') + '</td></tr>';
           }).join('')
           + '<tr><td colspan="3" style="padding:2px 4px;"><button onclick="addCurvePoint(this,\'' + dim.key + '\')" style="background:none;border:1px dashed rgba(255,255,255,0.2);border-radius:3px;color:#888;padding:2px 10px;font-size:10px;cursor:pointer;">+ 添加断点</button></td></tr>'
           + '</table>'
@@ -1341,6 +1367,36 @@ function markDimsDirty() {
   updateDimsTotal();
   document.getElementById('dimsSaveBtn').style.background = 'linear-gradient(135deg,#ef5350,#e53935)';
 }
+function markCurveDirty() {
+  _scoringCurveMode = 'custom_absolute';
+  _updateCurveModeUi();
+  markDimsDirty();
+}
+async function setScoringCurveMode(mode) {
+  if (['absolute', 'relative', 'custom_absolute'].indexOf(mode) < 0) return;
+  var select = document.getElementById('scoringCurveMode');
+  if (select) select.disabled = true;
+  try {
+    const r = await fetch(API + '/api/dims/curve-mode', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode: mode})
+    });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || '模式切换失败');
+    _scoringCurveMode = d.curve_mode;
+    await loadDims();
+    showMsg('✔ 评分口径已切换，正在刷新分数', 'ok');
+    _refreshTablesWithProgress(null, null, null, function(){
+      showMsg('✔ 评分口径和推荐分数已更新', 'ok');
+    });
+  } catch(e) {
+    showMsg('✖ ' + (e.message || '评分模式切换失败'), 'fail');
+    await loadDims();
+  } finally {
+    if (select) select.disabled = false;
+  }
+}
 function toggleCurveEditor(btn) {
   var row = btn.closest('tr');
   var curveRow = row.nextElementSibling;
@@ -1379,7 +1435,7 @@ document.addEventListener('mousemove', function(evt) {
     st.inputsList[idx].xInp.value = newX;
     st.inputsList[idx].yInp.value = newY;
   }
-  markDimsDirty();
+  markCurveDirty(_curveDragData.key);
   // 拖拽重绘（不重建DOM）
   var pathD = st.pts.map(function(p, i) { return (i === 0 ? 'M' : 'L') + st.sx(p[0]).toFixed(1) + ',' + st.sy(p[1]).toFixed(1); }).join(' ');
   st.path.setAttribute('d', pathD);
@@ -1412,11 +1468,11 @@ function addCurvePoint(btn, key) {
     }
   }
   var newRow = document.createElement('tr');
-  newRow.innerHTML = '<td style="padding:2px 4px;"><input type="number" step="any" value="' + lastVal + '" style="width:70px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markDimsDirty();drawCurvePreview(\'' + key + '\')"> →</td>'
-    + '<td style="padding:2px 4px;"><input type="number" step="any" value="' + lastScore + '" style="width:60px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markDimsDirty();drawCurvePreview(\'' + key + '\')"></td>'
-    + '<td style="padding:2px 4px;"><button onclick="this.closest(\'tr\').remove();markDimsDirty();drawCurvePreview(\'' + key + '\')" style="background:none;border:none;color:#ef5350;cursor:pointer;font-size:12px;">✖</button></td>';
+  newRow.innerHTML = '<td style="padding:2px 4px;"><input type="number" step="any" value="' + lastVal + '" style="width:70px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markCurveDirty();drawCurvePreview(\'' + key + '\')"> →</td>'
+    + '<td style="padding:2px 4px;"><input type="number" step="any" value="' + lastScore + '" style="width:60px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:3px;color:#e0e0e0;padding:2px 4px;font-family:Consolas;font-size:11px;" onchange="markCurveDirty();drawCurvePreview(\'' + key + '\')"></td>'
+    + '<td style="padding:2px 4px;"><button onclick="this.closest(\'tr\').remove();markCurveDirty();drawCurvePreview(\'' + key + '\')" style="background:none;border:none;color:#ef5350;cursor:pointer;font-size:12px;">✖</button></td>';
   tbl.querySelector('tr:last-child').before(newRow);
-  markDimsDirty();
+  markCurveDirty();
   drawCurvePreview(key);
 }
 
@@ -1581,6 +1637,9 @@ async function saveDims() {
       }
       if (pts.length >= 2) curvePoints = {points: pts};
     }
+    if (_scoringCurveMode === 'absolute' && _storedDimCurvesByKey[key]) {
+      curvePoints = _storedDimCurvesByKey[key];
+    }
     var cat = DIM_INFO[key]?.cat || '';
     dims.push({name: name, key: key, weight: parseInt(num.value) / 100, enabled: cb.checked, desc: _dimDesc(key, desc, lookback), lookback: lookback, curve: curvePoints, category: cat});
   });
@@ -1593,7 +1652,7 @@ async function saveDims() {
     const r = await fetch(API + '/api/dims', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({dims: dims}),
+      body: JSON.stringify({dims: dims, curve_mode: _scoringCurveMode}),
       signal: controller.signal,
     });
     clearTimeout(timeout);
@@ -1664,10 +1723,12 @@ async function resetDims() {
   const r = await fetch(API + '/api/dims', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({dims: defaults}),
+    body: JSON.stringify({dims: defaults, curve_mode: 'absolute'}),
   });
   const d = await r.json();
   if (d.ok) {
+    _scoringCurveMode = 'absolute';
+    _updateCurveModeUi();
     showMsg('✔ 已重置为默认配置', 'ok');
     loadDims();
   } else {
@@ -1676,7 +1737,7 @@ async function resetDims() {
 }
 
 async function calibrateCurves() {
-  if (!confirm('基于当前推荐数据自动校准评分曲线，确定继续？')) return;
+  if (!confirm('按当前推荐和自选样本的相对分位重建评分曲线，并切换为“样本分位”模式。确定继续？')) return;
   var btn = document.getElementById('calibrateBtn');
   var progArea = document.getElementById('saveProgressArea');
   var progFill = document.getElementById('saveProgressFill');
@@ -1758,15 +1819,17 @@ async function loadPreset() {
     if (!d.ok) return;
     const preset = d.presets[name];
     if (!preset || !preset.dims) return;
-    loadDims(preset.dims);
+    loadDims(preset.dims, 'custom_absolute');
     // 自动保存到后端
     const saveR = await fetch(API + '/api/dims', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({dims: preset.dims}),
+      body: JSON.stringify({dims: preset.dims, curve_mode: 'custom_absolute'}),
     });
     const saveD = await saveR.json();
     if (saveD.ok) {
+      _scoringCurveMode = 'custom_absolute';
+      _updateCurveModeUi();
       showMsg('✔ 已加载并保存预设「' + name + '」', 'ok');
       const btn = document.getElementById('dimsSaveBtn');
       if (btn) btn.style.background = 'linear-gradient(135deg,#66bb6a,#43a047)';

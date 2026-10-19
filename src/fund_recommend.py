@@ -682,10 +682,11 @@ def _filter_hash() -> str:
 def _config_hash() -> str:
     """计算当前配置的哈希值，用于检测评分/筛选参数是否变化"""
     import hashlib
-    from fund_scoring import SCORE_DIMS
+    from fund_scoring import SCORE_DIMS, _CURVE_MODE, _DIM_CURVES
     parts = [
         _CONFIG_VERSION,
         str(_TOP), str(SHOW_TOP), str(_SKIP_MISSING_PERF), str(_SKIP_LIMITED), json.dumps(_FILTER_CONDITIONS, sort_keys=True),
+        _CURVE_MODE, json.dumps(_DIM_CURVES, sort_keys=True),
     ]
     for name, fn, weight, desc in SCORE_DIMS:
         parts.append(f"{name}|{weight}|{desc}")
@@ -696,8 +697,8 @@ def _score_hash() -> str:
     """计算评分配置哈希（仅权重+维度，不含筛选条件）。
     筛选条件变化不影响评分指标，故 score_hash 相同时可复用已评分结果重新过滤。"""
     import hashlib
-    from fund_scoring import SCORE_DIMS
-    parts = [_CONFIG_VERSION]
+    from fund_scoring import SCORE_DIMS, _CURVE_MODE, _DIM_CURVES
+    parts = [_CONFIG_VERSION, _CURVE_MODE, json.dumps(_DIM_CURVES, sort_keys=True)]
     for name, fn, weight, desc in SCORE_DIMS:
         parts.append(f"{name}|{weight}|{desc}")
     return hashlib.md5("|".join(parts).encode()).hexdigest()

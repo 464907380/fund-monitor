@@ -30,6 +30,7 @@ def _calc_nav_metrics(full_nav: list[dict], lookback: int | None = None) -> dict
     count_neg = 0
     cur_loss = 0
     max_loss_days = 0
+    downside_sq = 0.0
     peak = prices[0]
     max_dd = 0.0
 
@@ -43,6 +44,7 @@ def _calc_nav_metrics(full_nav: list[dict], lookback: int | None = None) -> dict
             cur_loss = 0
         elif r < 0:
             sum_neg += r
+            downside_sq += r * r
             count_neg += 1
             cur_loss += 1
             if cur_loss > max_loss_days:
@@ -59,24 +61,24 @@ def _calc_nav_metrics(full_nav: list[dict], lookback: int | None = None) -> dict
     annual_return = ((1 + total_return) ** (250 / days) - 1) * 100
     volatility = math.sqrt(max(variance, 0) * 250) * 100
 
-    # 下行波动率（只算负收益日）
-    if count_neg > 1:
-        neg_r = [(prices[i] - prices[i-1]) / prices[i-1] for i in range(1, days) if prices[i] < prices[i-1]]
-        down_var = sum((r_neg - mean_r) ** 2 for r_neg in neg_r) / count_neg
-        down_dev = math.sqrt(down_var * 250) * 100
-    else:
-        down_dev = volatility
+    # 下行波动率按全部交易日计算负收益平方均值，目标收益为 0。
+    down_dev = math.sqrt(downside_sq / n * 250) * 100
 
     rf = 2.5
     sharpe = (annual_return - rf) / volatility if volatility > 0 else 0
-    sortino = (annual_return - rf) / down_dev if down_dev > 0 else 0
-    calmar = annual_return / max_dd if max_dd > 0 else 0
+    sortino = (annual_return - rf) / down_dev if down_dev > 0 else (10.0 if annual_return > rf else 0.0)
+    calmar = annual_return / max_dd if max_dd > 0 else (10.0 if annual_return > 0 else 0.0)
     win_rate = count_pos / n * 100
     avg_win = sum_pos / count_pos if count_pos > 0 else 0
-    avg_loss = abs(sum_neg / count_neg) if count_neg > 0 else 1
-    profit_ratio = avg_win / avg_loss if avg_loss > 0 else 0
+    avg_loss = abs(sum_neg / count_neg) if count_neg > 0 else 0
+    if count_neg == 0:
+        profit_ratio = 5.0 if count_pos > 0 else 1.0
+    elif count_pos == 0:
+        profit_ratio = 0.0
+    else:
+        profit_ratio = avg_win / avg_loss if avg_loss > 0 else 0.0
     total_return_pct = total_return * 100
-    recovery = abs(total_return_pct / max_dd) if max_dd > 0 else 0
+    recovery = total_return_pct / max_dd if max_dd > 0 else (10.0 if total_return_pct > 0 else 0.0)
 
     return {
         "annual_return": round(annual_return, 2),

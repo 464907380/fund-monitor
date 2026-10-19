@@ -37,27 +37,27 @@ def _score_piecewise(val, points):
     return 0.0
 
 
-# ── 默认评分曲线（在 config.json 中没有显式 curve 时使用） ──────────
+# ── 绝对质量评分曲线（固定业务锚点，不随当前基金样本变化） ──────────
 # 每项格式：{key: {"points": [[x0,y0], [x1,y1], ...], "desc": "说明"}}
 
 _DEFAULT_CURVES: dict = {
-    "y1":  {"points": [[-50,0], [-20,15], [0,30], [20,50], [50,75], [100,95], [150,100]], "desc": "近1年收益%"},
-    "m3":  {"points": [[-25,0], [-10,12], [0,28], [10,45], [25,70], [50,95], [60,100]], "desc": "近3月收益%"},
-    "m1":  {"points": [[-30,0], [-20,10], [-10,22], [0,35], [5,50], [10,65], [20,85], [30,100]], "desc": "近1月收益%"},
-    "f5":  {"points": [[-10,0], [-5,8], [0,20], [3,45], [7,70], [12,90], [18,100]], "desc": "近一周收益%"},
-    "sy6": {"points": [[-40,0], [-20,12], [0,30], [20,55], [40,80], [60,100]], "desc": "近6月收益%"},
-    "sy2": {"points": [[0,0], [30,20], [60,40], [100,70], [200,100]], "desc": "近2年收益%"},
-    "sy3": {"points": [[0,0], [30,20], [60,40], [100,70], [200,100]], "desc": "近3年收益%"},
-    "annual_return": {"points": [[-20,0], [-10,10], [0,25], [10,50], [20,70], [40,90], [60,100]], "desc": "年化收益率%"},
-    "sharpe": {"points": [[0,0], [0.5,30], [1,70], [1.5,100]], "desc": "夏普比率"},
-    "sortino": {"points": [[0,0], [0.5,20], [1,60], [2,100]], "desc": "索提诺比率"},
-    "profit_ratio": {"points": [[0,0], [1,20], [2,100]], "desc": "盈亏比"},
-    "win_rate": {"points": [[30,10], [50,40], [70,100]], "desc": "上行胜率%"},
-    "recovery": {"points": [[0,0], [5,20], [20,60], [50,100]], "desc": "修复系数"},
-    "max_dd": {"points": [[0,90], [16.67,90], [20,86], [50,50], [75,20], [91.67,0]], "desc": "最大回撤%"},
-    "volatility": {"points": [[10,100], [20,80], [40,40], [60,0]], "desc": "波动率%（越低越好）"},
-    "calmar": {"points": [[0,0], [0.3,20], [1,60], [3,100]], "desc": "卡玛比率"},
-    "max_loss_days": {"points": [[3,100], [7,80], [15,40], [30,0]], "desc": "最大连跌天数（越短越好）"},
+    "y1":  {"points": [[-40,0], [-20,15], [-10,25], [0,40], [5,55], [10,68], [20,82], [35,93], [50,100]], "desc": "近1年收益%"},
+    "m3":  {"points": [[-40,0], [-20,12], [-10,25], [0,40], [5,55], [10,68], [20,82], [35,93], [50,100]], "desc": "近3月收益%"},
+    "m1":  {"points": [[-25,0], [-15,12], [-8,25], [0,40], [3,55], [6,68], [12,83], [20,95], [30,100]], "desc": "近1月收益%"},
+    "f5":  {"points": [[-15,0], [-8,12], [-3,25], [0,40], [1,55], [3,72], [5,86], [8,96], [12,100]], "desc": "近一周收益%"},
+    "sy6": {"points": [[-50,0], [-25,12], [-10,25], [0,40], [8,55], [18,70], [35,85], [60,96], [80,100]], "desc": "近6月收益%"},
+    "sy2": {"points": [[-60,0], [-25,15], [0,35], [25,55], [50,72], [100,90], [200,100]], "desc": "近2年收益%"},
+    "sy3": {"points": [[-80,0], [-30,15], [0,35], [40,55], [80,72], [150,90], [250,100]], "desc": "近3年收益%"},
+    "annual_return": {"points": [[-30,0], [-15,12], [-5,28], [0,40], [5,55], [10,70], [20,85], [35,96], [50,100]], "desc": "年化收益率%"},
+    "sharpe": {"points": [[-1,0], [0,25], [0.5,45], [1,65], [1.5,82], [2,92], [3,100]], "desc": "夏普比率"},
+    "sortino": {"points": [[-1,0], [0,25], [0.5,45], [1,65], [1.5,82], [2,92], [3,100]], "desc": "索提诺比率"},
+    "profit_ratio": {"points": [[0,0], [0.5,15], [1,50], [1.5,70], [2,85], [3,100]], "desc": "盈亏比"},
+    "win_rate": {"points": [[30,0], [40,12], [45,28], [50,48], [55,68], [60,84], [65,94], [70,100]], "desc": "上行胜率%"},
+    "recovery": {"points": [[-2,0], [0,25], [0.5,45], [1,65], [1.5,78], [2,88], [3,96], [5,100]], "desc": "修复系数"},
+    "max_dd": {"points": [[0,100], [5,90], [10,75], [15,60], [20,45], [30,25], [45,10], [60,0]], "desc": "最大回撤%"},
+    "volatility": {"points": [[5,100], [10,90], [15,75], [20,58], [30,35], [45,12], [60,0]], "desc": "波动率%（越低越好）"},
+    "calmar": {"points": [[-2,0], [0,25], [0.5,45], [1,65], [1.5,80], [2,90], [3,97], [5,100]], "desc": "卡玛比率"},
+    "max_loss_days": {"points": [[0,100], [3,85], [5,70], [8,50], [12,30], [20,10], [30,0]], "desc": "最大连跌天数（越短越好）"},
     "rate": {"points": [[0,100], [0.15,80], [0.5,40], [1.5,0]], "desc": "费率%（越低越好）"},
     "scale": {"points": [[0,0], [1,70], [20,100], [50,70], [100,30]], "desc": "基金规模（亿）"},
     "institutional": {"points": [[5,10], [30,50], [60,90]], "desc": "机构持有比例%"},
@@ -66,22 +66,28 @@ _DEFAULT_CURVES: dict = {
 
 # 运行时曲线配置（由 _load_dim_curves 填充，可从 config.json 覆盖）
 _DIM_CURVES: dict[str, dict] = {}
+_CURVE_MODE = "absolute"
 
 
 def _load_dim_curves():
-    """从 config.json 的 dims 列表中提取各维度的 curve 配置，
-    缺失项用 _DEFAULT_CURVES 补齐，结果写入模块级 _DIM_CURVES。"""
+    """绝对模式使用固定曲线；相对/自定义模式使用 config.json 中保存的曲线。"""
     import json, os
     curves = {}
+    mode = "absolute"
     try:
         cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "config.json")
         with open(cfg_path, encoding="utf-8") as _f:
             cfg = json.load(_f)
-        for dim in cfg.get("scoring", {}).get("dims", []):
-            key = dim.get("key", "")
-            curve = dim.get("curve")
-            if key and curve and isinstance(curve, dict) and "points" in curve:
-                curves[key] = curve
+        scoring = cfg.get("scoring", {})
+        mode = scoring.get("curve_mode", "absolute")
+        if mode not in {"absolute", "relative", "custom_absolute"}:
+            mode = "absolute"
+        if mode != "absolute":
+            for dim in scoring.get("dims", []):
+                key = dim.get("key", "")
+                curve = dim.get("curve")
+                if key and curve and isinstance(curve, dict) and "points" in curve:
+                    curves[key] = curve
     except Exception:
         pass
     # 用默认值补齐缺失项
@@ -90,6 +96,7 @@ def _load_dim_curves():
             curves[k] = dict(v)  # 复制，避免引用共享
     # 更新模块级变量
     globals()["_DIM_CURVES"] = curves
+    globals()["_CURVE_MODE"] = mode
     return curves
 
 

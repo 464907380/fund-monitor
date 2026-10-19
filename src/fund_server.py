@@ -613,6 +613,7 @@ def _recalc_cached_scores() -> None:
         if not results:
             return
         from fund_scoring import calc_score_detail
+        from fund_recommend import _config_hash, _score_hash
         score_keys = [
             "y1", "m3", "m1", "f5", "sy6", "sy2", "sy3",
             "annual_return", "sharpe", "sortino",
@@ -628,6 +629,8 @@ def _recalc_cached_scores() -> None:
             r["_skipped_weight"] = skipped
         results.sort(key=lambda x: x.get("score", 0), reverse=True)
         data["results"] = results
+        data["config_hash"] = _config_hash()
+        data["score_hash"] = _score_hash()
         tmp = rec_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as _f:
             json.dump(data, _f, indent=2, ensure_ascii=False)
@@ -918,13 +921,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/api/dims":
             try:
                 with open(_CONFIG_PATH, encoding="utf-8") as _fdims:
-                    dims = json.load(_fdims).get("scoring", {}).get("dims", [])
+                    scoring = json.load(_fdims).get("scoring", {})
+                    dims = scoring.get("dims", [])
                 # 归一化权重，让页面展示实际生效的值
                 total = sum(d.get("weight", 0) for d in dims)
                 if total > 0 and abs(total - 1.0) > 0.001:
                     for d in dims:
                         d["weight"] = round(d["weight"] / total, 4)
-                self._send(*_json_response({"ok": True, "dims": dims}))
+                self._send(*_json_response({
+                    "ok": True,
+                    "dims": dims,
+                    "curve_mode": scoring.get("curve_mode", "absolute"),
+                }))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
@@ -2275,6 +2283,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if "scoring" not in cfg:
                     cfg["scoring"] = {}
                 cfg["scoring"]["dims"] = dims
+                curve_mode = body.get("curve_mode")
+                if curve_mode in {"absolute", "relative", "custom_absolute"}:
+                    cfg["scoring"]["curve_mode"] = curve_mode
                 _write_config(cfg)
                 # 重新加载评分模块使新配置生效
                 import importlib
@@ -2301,6 +2312,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     log.warning("推荐表缓存预热失败", exc_info=True)
                     _recommend_table_cache["data"] = None
                 self._send(*_json_response({"ok": True, "message": "权重已保存"}))
+            except Exception as e:
+                self._send(*_json_response({"ok": False, "error": str(e)}, 500))
+            return
+
+        if self.path == "/api/dims/curve-mode":
+            try:
+                curve_mode = body.get("mode")
+                if curve_mode not in {"absolute", "relative", "custom_absolute"}:
+                    self._send(*_json_response({"ok": False, "error": "无效的评分模式"}, 400))
+                    return
+                with open(_CONFIG_PATH, encoding="utf-8") as _fcfg:
+                    cfg = json.load(_fcfg)
+                cfg.setdefault("scoring", {})["curve_mode"] = curve_mode
+                _write_config(cfg)
+                import importlib
+                import fund_scoring
+                importlib.reload(fund_scoring)
+                import fund_render
+                importlib.reload(fund_render)
+                _recalc_cached_scores()
+                _fund_table_cache = None
+                _recommend_table_cache["data"] = None
+                self._send(*_json_response({"ok": True, "curve_mode": curve_mode}))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
@@ -2358,6 +2392,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for dim in dims:
                     key = dim.get("key", "")
                     name = dim.get("name", "")
+                    if key == "scale":
+                        continue  # 基金规模是区间最优，不适用单调分位曲线
                     data_key = key
                     if key in _WINDOW_KEYS:
                         _lb = dim.get("lookback", "all")
@@ -2408,6 +2444,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         curve.append([_ext_hi, min(100, curve[-1][1] + 5)])
                     dim["curve"] = {"points": curve}
 
+                cfg.setdefault("scoring", {})["curve_mode"] = "relative"
                 _write_config(cfg)
                 import importlib
                 import fund_scoring

@@ -3,7 +3,7 @@ fund_server.py 路由测试 — 直接 mock handler，避免 BaseHTTPRequestHand
 """
 import json
 import unittest
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import patch, MagicMock, PropertyMock, mock_open
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -39,6 +39,18 @@ class TestFundServerRoutes(unittest.TestCase):
 
     def _send(self, handler, status, headers, body):
         handler._send(status, headers, body)
+
+    def test_api_dims_defaults_to_absolute_mode(self):
+        config = {"scoring": {"dims": [{"key": "m1", "weight": 1.0}]}}
+        h = make_handler("GET", "/api/dims")
+        with patch("builtins.open", mock_open(read_data=json.dumps(config))), \
+                patch("fund_server._CONFIG_PATH", "config.json"), \
+                patch.object(h, "_send") as mock_send:
+            h.do_GET()
+
+        response = json.loads(mock_send.call_args[0][2])
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["curve_mode"], "absolute")
 
     @patch("fund_server._load")
     def test_api_list(self, mock_load):

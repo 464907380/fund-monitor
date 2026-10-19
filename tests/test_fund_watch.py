@@ -376,6 +376,27 @@ def test_calc_nav_metrics():
     assert _calc_nav_metrics([{"v": 1.0}, {"v": 1.01}]) == {}
 
 
+def test_calc_nav_metrics_one_sided_and_zero_drawdown():
+    """持续上涨不应得到零质量分，持续下跌不应得到正修复系数"""
+    from fund_metrics import _calc_nav_metrics
+
+    rising = [{"v": 1.0 + i * 0.001} for i in range(250)]
+    falling = [{"v": 1.0 - i * 0.001} for i in range(250)]
+    flat = [{"v": 1.0} for _ in range(250)]
+
+    rising_metrics = _calc_nav_metrics(rising)
+    falling_metrics = _calc_nav_metrics(falling)
+    flat_metrics = _calc_nav_metrics(flat)
+
+    assert rising_metrics["max_dd"] == 0
+    assert rising_metrics["calmar"] > 0
+    assert rising_metrics["recovery"] > 0
+    assert rising_metrics["profit_ratio"] >= 2
+    assert falling_metrics["recovery"] < 0
+    assert falling_metrics["profit_ratio"] == 0
+    assert flat_metrics["profit_ratio"] == 1
+
+
 def test_calc_score_transparent():
     """透明评分系统计算（12 维度）"""
     from fund_scoring import _calc_score
@@ -423,6 +444,33 @@ def test_calc_score_transparent():
 
     # 空数据：所有维度无数据取中性分 50，权重归一后仍为 50
     assert _calc_score({}) == 50.0
+
+
+def test_curve_mode_separates_absolute_and_relative_curves():
+    """绝对模式使用固定断点，相对模式保留配置中的校准断点"""
+    import json
+    from unittest.mock import mock_open, patch
+    import fund_scoring
+
+    old_curves = fund_scoring._DIM_CURVES
+    old_mode = fund_scoring._CURVE_MODE
+    calibrated = {"points": [[-100, 0], [100, 100]]}
+    try:
+        for mode, expected in (("absolute", fund_scoring._DEFAULT_CURVES["m1"]),
+                               ("relative", calibrated)):
+            config = json.dumps({
+                "scoring": {
+                    "curve_mode": mode,
+                    "dims": [{"key": "m1", "curve": calibrated}],
+                }
+            })
+            with patch("builtins.open", mock_open(read_data=config)):
+                curves = fund_scoring._load_dim_curves()
+            assert curves["m1"] == expected
+            assert fund_scoring._CURVE_MODE == mode
+    finally:
+        fund_scoring._DIM_CURVES = old_curves
+        fund_scoring._CURVE_MODE = old_mode
 
 
 def test_rank_percentile_str():
