@@ -67,6 +67,15 @@ class TestStateClassifier(unittest.TestCase):
             self.assertIn("occurrences", r)
             self.assertIn("confidence_stars", r)
 
+    def test_historical_stats_do_not_overlap_forward_windows(self):
+        kl = _kl(400)
+        with patch.object(stock_state, "classify_state", return_value={"state": "oversold"}):
+            result = stock_state.historical_state_stats(
+                kl, "oversold", horizon=20, min_bars=160)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["occurrences"], 6)
+
 
 class TestStockNews(unittest.TestCase):
 
@@ -95,10 +104,10 @@ class TestCombinedAssess(unittest.TestCase):
         st = {"state": "oversold"}
         ns = {"score": 45}
         r = _combine(st, ns)
-        self.assertEqual(r["action"], "关注反弹机会")
+        self.assertEqual(r["action"], "观察止跌确认")
         # 超跌 + 利空
         r2 = _combine(st, {"score": -48})
-        self.assertEqual(r2["action"], "不宜抄底")
+        self.assertEqual(r2["action"], "警惕基本面风险")
 
 
 if __name__ == "__main__":

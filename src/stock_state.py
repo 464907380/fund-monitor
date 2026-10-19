@@ -145,15 +145,17 @@ def historical_state_stats(kl: list[dict], target_state: str,
         return None
     occurrences = []
     fwd_list: list[float] = []
-    for t in range(min_bars, n - horizon):
+    t = min_bars
+    while t < n - horizon:
         sub = kl[max(0, t - 159):t + 1]
         st = classify_state(sub)
         if st is None or st["state"] != target_state:
+            t += 1
             continue
         fwd = (float(kl[t + horizon]["c"]) / float(kl[t]["c"]) - 1.0) * 100.0
         occurrences.append({"date": kl[t]["d"], "fwd": round(fwd, 2)})
         fwd_list.append(fwd)
-        # 避免重叠窗口重复计数：跳过接下来 horizon 天
+        t += horizon  # 同一目标状态按预测周期去重，避免前向收益窗口重叠
     cnt = len(occurrences)
     if cnt == 0:
         return None

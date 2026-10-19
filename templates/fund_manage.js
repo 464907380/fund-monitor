@@ -3596,7 +3596,7 @@ function showStockAssess(name,fullCode,code,fundCode,fundPct,fundName){
           }
         }
         h.push('</table>'
-          +'<div class="ma-dim" style="margin-top:5px">可信度：'+(d.hist_20d?d.hist_20d.confidence_stars:'★☆☆')+'（样本数决定）</div>'
+          +'<div class="ma-dim" style="margin-top:5px">历史样本量：'+(d.hist_20d?d.hist_20d.confidence_stars:'★☆☆')+'（非重叠样本数；不代表预测置信度）</div>'
           +'</div>');
       }
       // ── 影响你持有的基金 ──

@@ -52,41 +52,41 @@ def _combine(state: dict, news: dict | None) -> dict:
     # 矩阵判定
     if tech_state == "oversold":
         if ns >= 30:
-            action = "关注反弹机会"
-            detail = "超跌＋利好共振，历史此类组合后续修复概率偏高"
+            action = "观察止跌确认"
+            detail = "超跌与偏正面消息同时出现；历史表现仅供参考，仍需价格确认"
         elif ns <= -30:
-            action = "不宜抄底"
-            detail = "基本面恶化导致的下跌不是超跌，是价值毁灭的开始"
+            action = "警惕基本面风险"
+            detail = "超跌同时出现偏负面消息，不宜仅凭跌幅判断反弹"
         else:
-            action = "观察等待"
-            detail = "超跌但消息面中性，需确认止跌信号后再行动"
+            action = "等待止跌信号"
+            detail = "超跌但消息面中性，历史状态不代表未来方向"
     elif tech_state == "overbought":
         if ns >= 30:
-            action = "持有但警惕"
-            detail = "趋势强＋利好，但过热后随时可能高位回调"
+            action = "关注回撤风险"
+            detail = "趋势强且消息偏正面，但短期过热可能伴随回撤"
         elif ns <= -30:
-            action = "考虑减仓"
-            detail = "过热＋利空，双重风险信号"
+            action = "审慎评估风险"
+            detail = "过热且消息偏负面，风险信号同时出现"
         else:
-            action = "继续持有"
-            detail = "强势但无新催化，维持现有仓位即可"
+            action = "留意回撤"
+            detail = "技术指标显示短期过热，不构成仓位建议"
     elif tech_state == "deteriorating":
         action = "规避"
         detail = "连续走弱且缩量，无论消息面如何都建议回避"
     elif tech_state == "healthy":
         if ns >= 30:
-            action = "持有或加仓"
-            detail = "健康上行趋势＋利好催化，动量延续概率高"
+            action = "观察趋势延续"
+            detail = "健康上行趋势且消息偏正面；不代表未来上涨概率"
         else:
-            action = "继续持有"
-            detail = "上行趋势完好，暂无风险信号"
+            action = "关注趋势变化"
+            detail = "当前趋势状态良好，仍需留意后续变化"
     else:  # sideways
         if ns >= 50:
-            action = "关注突破"
-            detail = "震荡区间＋重大利好，可能向上突破"
+            action = "等待方向确认"
+            detail = "震荡状态下出现偏正面消息，是否突破仍需价格确认"
         else:
-            action = "观望"
-            detail = "方向不明，等待更明确的信号"
+            action = "等待信号"
+            detail = "当前方向不明，历史状态不构成预测结论"
 
     return {"action": action, "detail": detail,
             "tech_state": tech_state, "news_label": n_label}

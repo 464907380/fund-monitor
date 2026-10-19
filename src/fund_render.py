@@ -131,10 +131,10 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
         _rev_badge = ""
         if _rev["level"] == "strong":
             _m60 = _rev["mom60"]
-            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴</span>'
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 深度超跌状态；仅作历史形态参考，不代表未来收益">🔴</span>'
         elif _rev["level"] == "mild":
             _m60 = _rev["mom60"]
-            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠</span>'
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌观察状态；仅作历史形态参考，不代表未来收益">🟠</span>'
         parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;white-space:nowrap;color:#ccc;"><span onclick="showHoldings(\'' + _fcode + '\',\'' + _fname_js + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">' + _fname_html + '</span>' + _rev_badge + _fmgr_html + _warn + '</td>')
         parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + '</td>')
         _v = r.get("_day", "")
@@ -284,10 +284,10 @@ def _web_rich_recommend_table(fresh: list[dict] | None = None) -> str:
         _rev_badge = ""
         if _rev["level"] == "strong":
             _m60 = _rev["mom60"]
-            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力强（回测未来60日平均+7%~+13%）">🔴</span>'
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 深度超跌状态；仅作历史形态参考，不代表未来收益">🔴</span>'
         elif _rev["level"] == "mild":
             _m60 = _rev["mom60"]
-            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌反弹潜力（回测未来60日平均+3%~+7%）">🟠</span>'
+            _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌观察状态；仅作历史形态参考，不代表未来收益">🟠</span>'
         parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;color:#e0e0e0;white-space:nowrap;"><span onclick="showHoldings(\'{_fund_code}\',\'{_fund_name}\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">{_html.escape(str(r.get("n","")))}</span>{_rev_badge}{_mgr_html}{warn} <span style="color:#666;font-family:Consolas;font-size:12px;">{_fund_code}</span></td>')
         # 涨跌（当日实时涨跌幅）
         day_raw = r.get("day", "")
