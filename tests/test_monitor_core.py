@@ -2,7 +2,9 @@
 测试 fund_monitor.py 核心路径
 所有网络调用通过 mock 隔离
 """
-from unittest.mock import patch, MagicMock
+import datetime
+import json
+from unittest.mock import patch, MagicMock, mock_open
 
 
 # ── check_intraday 测试 ──────────────────────
@@ -21,8 +23,42 @@ def test_check_intraday_first_call(mock_fetch, mock_td):
     state: dict = {}
     alerts = check_intraday("001234", state)
     assert len(alerts) == 0
-    assert state["first_td"] == -0.50
+    assert state["first_td"] == 0.0
     assert state["last_td"] == -0.50
+
+
+@patch("fund_monitor._fetch_fund_estimate", return_value=("测试基金", -5.0, "estimate"))
+def test_check_intraday_first_sample_beyond_accum_drop(mock_estimate):
+    """首次采样已超过当日累计跌幅阈值时仍应告警"""
+    from fund_monitor import check_intraday
+    with patch("fund_monitor.ALERT_ACCUM_DROP", -4.0):
+        alerts = check_intraday("001234", {})
+    assert any("累计跌" in alert for alert in alerts), f"应报告首轮累计跌幅，实际: {alerts}"
+
+
+def test_load_snapshot_resets_legacy_accum_baseline():
+    """恢复旧版当日快照时重置错误基准，但保留已告警标记"""
+    from fund_monitor import _load_snapshot
+    today = datetime.date.today().isoformat()
+    snapshot = {
+        "today": today,
+        "states": {
+            "001234": {
+                "first_td": -5.0,
+                "last_td": -5.0,
+                "_alerted_accum_drop": True,
+            }
+        },
+        "stock_states": {},
+    }
+    with patch("fund_monitor.os.path.exists", return_value=True), \
+            patch("builtins.open", mock_open(read_data=json.dumps(snapshot))):
+        recovered = _load_snapshot(today)
+
+    assert recovered is not None
+    state = recovered[0]["001234"]
+    assert state["first_td"] == 0.0
+    assert state["_alerted_accum_drop"] is True
 
 
 @patch("fund_utils.is_trading_day", return_value=True)

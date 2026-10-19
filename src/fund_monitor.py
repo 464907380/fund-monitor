@@ -127,8 +127,12 @@ def _load_snapshot(today: str) -> tuple[dict, dict, int, bool] | None:
             return None
         log.info("已从快照恢复监控状态（%d 只基金 + %d 只个股）",
                  len(snap.get("states", {})), len(snap.get("stock_states", {})))
+        states = snap.get("states", {})
+        for state in states.values():
+            if isinstance(state, dict) and "last_td" in state:
+                state["first_td"] = 0.0
         return (
-            snap.get("states", {}),
+            states,
             snap.get("stock_states", {}),
             snap.get("empty_rounds", 0),
             snap.get("hold_loaded", False),
@@ -371,12 +375,11 @@ def check_intraday(code: str, state: dict) -> list[str]:
 
         # 初始化当日状态
         if "first_td" not in state:
-            state["first_td"] = gszzl
+            state["first_td"] = 0.0
             state["last_td"] = gszzl
-            state["min_td"] = gszzl
-            state["max_td"] = gszzl
+            state["min_td"] = min(0.0, gszzl)
+            state["max_td"] = max(0.0, gszzl)
             state["name"] = name
-            return []
 
         prev = state["last_td"]
 
