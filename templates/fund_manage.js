@@ -583,13 +583,8 @@ function _syncMarketTrendWithLiveIndices() {
       t.pre_close = quote.prev_close;
     }
     if (t.points && t.points.length) {
-      var last = t.points[t.points.length - 1];
-      if (last.offset >= currentOffset) {
-        last.close = quote.price;
-        last.t = timestamp;
-      } else {
-        t.points.push({t: timestamp, close: quote.price, offset: currentOffset});
-      }
+      t.points = t.points.filter(function(point){ return point.offset < currentOffset; });
+      t.points.push({t: timestamp, close: quote.price, offset: currentOffset});
       t.closes = t.points.map(function(point){ return point.close; });
     }
   });
@@ -898,14 +893,27 @@ function showMarketTrend(idx) {
     for (var k = 1; k < pts.length; k++) {
       if (Math.abs(pts[k].x - mouseX) < Math.abs(nearest.x - mouseX)) nearest = pts[k];
     }
-    var openVal = t.pre_close || closes[0];
-    var chg = nearest.val - openVal;
+    var pointPrice = nearest.val;
+    var pointBase = t.pre_close || closes[0];
+    var timeStr = nearest.time ? nearest.time.slice(11, 16) : '';
+    if (nearest.idx === pts.length - 1 && _latestMarketIsTrading) {
+      var liveQuote = _latestMarketIndices.find(function(item){ return item.symbol === t.symbol; });
+      if (liveQuote && typeof liveQuote.price === 'number' && isFinite(liveQuote.price)) {
+        pointPrice = liveQuote.price;
+        if (typeof liveQuote.prev_close === 'number' && liveQuote.prev_close > 0) {
+          pointBase = liveQuote.prev_close;
+        }
+        var liveTime = new Date();
+        timeStr = ('0' + liveTime.getHours()).slice(-2) + ':' + ('0' + liveTime.getMinutes()).slice(-2);
+      }
+    }
+    var openVal = pointBase;
+    var chg = pointPrice - openVal;
     var pct = openVal ? (chg / openVal * 100) : 0;
     var sign = chg >= 0 ? '+' : '';
     var color = chg >= 0 ? '#ef5350' : '#66bb6a';
-    var timeStr = nearest.time ? nearest.time.slice(11, 16) : '';
     tooltip.innerHTML = '<span style="color:#aaa;">' + timeStr + '</span> '
-      + '<span style="font-family:Consolas;color:#e0e0e0;">' + nearest.val.toFixed(2) + '</span> '
+      + '<span style="font-family:Consolas;color:#e0e0e0;">' + pointPrice.toFixed(2) + '</span> '
       + '<span style="font-family:Consolas;color:' + color + ';font-weight:600;">' + sign + chg.toFixed(2) + '</span> '
       + '<span style="font-family:Consolas;color:' + color + ';">' + sign + pct.toFixed(2) + '%</span>';
     crosshair.setAttribute('x1', nearest.x);
