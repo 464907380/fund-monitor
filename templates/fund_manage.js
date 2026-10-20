@@ -605,6 +605,15 @@ function _renderMarketSparklines() {
   fetch(API + '/api/market-trends?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
     if (requestSeq !== _marketTrendRequestSeq) return;
     if (!d.ok || !d.trends) return;
+    var previousBySymbol = {};
+    _marketTrendData.forEach(function(trend){ previousBySymbol[trend.symbol] = trend; });
+    d.trends = d.trends.map(function(trend){
+      var previous = previousBySymbol[trend.symbol];
+      if ((!trend.points || trend.points.length < 2) && previous && previous.points && previous.points.length >= 2) {
+        return previous;
+      }
+      return trend;
+    });
     _marketTrendData = d.trends;
     _syncMarketTrendWithLiveIndices();
     var containers = document.querySelectorAll('.marketSparkline');

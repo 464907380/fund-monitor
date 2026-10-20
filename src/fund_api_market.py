@@ -32,13 +32,20 @@ def _is_trading_time_now() -> bool:
 def _market_cached(key: str, ttl_on: float, fn) -> dict:
     """带 TTL 的大盘缓存：盘中用 ttl_on，盘后/非交易用 300s。失败结果不缓存。"""
     now = time.time()
-    _ttl = ttl_on if _is_trading_time_now() else 300.0
+    is_trading = _is_trading_time_now()
+    _ttl = ttl_on if is_trading else 300.0
+    cached = None
     with _MARKET_CACHE_LOCK:
-        _c = _MARKET_CACHE.get(key)
-        if _c and now - _c[0] < _ttl:
-            return _c[1]
+        cached = _MARKET_CACHE.get(key)
+        if cached and now - cached[0] < _ttl:
+            return cached[1]
     _data = fn()
     if not isinstance(_data, dict) or not _data.get("ok"):
+        stale_ttl = 1800.0 if is_trading else 86400.0
+        if cached and now - cached[0] <= stale_ttl:
+            _stale_data = dict(cached[1])
+            _stale_data["stale"] = True
+            return _stale_data
         return _data  # 失败不缓存，下次继续尝试
     with _MARKET_CACHE_LOCK:
         _MARKET_CACHE[key] = (time.time(), _data)
@@ -144,31 +151,37 @@ def _api_market_trends_impl() -> dict:
         } if live_data.get("ok") and live_data.get("is_trading") else {}
         result = []
         for sym, name in symbols:
-            url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-                   f"CN_MarketData.getKLineData?symbol={sym}&scale=5&ma=no&datalen=48")
-            raw = fetch(url)
-            points = json.loads(raw)
-            today_points = [p for p in points if p.get("day", "").startswith(today_str)]
-            if today_points:
-                display_day = today_str
-            elif points:
-                display_day = points[-1].get("day", "")[:10]
-            else:
-                display_day = today_str
-            pre_close = _fetch_pre_close(sym, display_day)
-            if pre_close is None:
-                for p in reversed(points):
-                    if p.get("day", "")[:10] < display_day and p.get("close"):
-                        pre_close = float(p["close"])
-                        break
-            if not today_points and points:
-                today_points = [p for p in points if p.get("day", "").startswith(display_day)]
             pt_list = []
-            for p in today_points:
-                day_str = p.get("day", "")
-                close = float(p.get("close", 0))
-                off = _trading_offset(day_str)
-                pt_list.append({"t": day_str, "close": close, "offset": off})
+            pre_close = None
+            try:
+                url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                       f"CN_MarketData.getKLineData?symbol={sym}&scale=5&ma=no&datalen=48")
+                raw = fetch(url)
+                points = json.loads(raw) if raw else []
+                if not isinstance(points, list):
+                    raise ValueError("上游分时响应格式错误")
+                today_points = [p for p in points if p.get("day", "").startswith(today_str)]
+                if today_points:
+                    display_day = today_str
+                elif points:
+                    display_day = points[-1].get("day", "")[:10]
+                else:
+                    display_day = today_str
+                pre_close = _fetch_pre_close(sym, display_day)
+                if pre_close is None:
+                    for p in reversed(points):
+                        if p.get("day", "")[:10] < display_day and p.get("close"):
+                            pre_close = float(p["close"])
+                            break
+                if not today_points and points:
+                    today_points = [p for p in points if p.get("day", "").startswith(display_day)]
+                for p in today_points:
+                    day_str = p.get("day", "")
+                    close = float(p.get("close", 0))
+                    off = _trading_offset(day_str)
+                    pt_list.append({"t": day_str, "close": close, "offset": off})
+            except Exception as e:
+                log.warning("大盘分时获取失败 %s: %s", sym, e)
             current_price = live_prices.get(sym)
             if current_price is not None and pt_list:
                 current_offset = max(
@@ -187,10 +200,13 @@ def _api_market_trends_impl() -> dict:
                 "closes": closes,
                 "points": pt_list,
                 "pre_close": pre_close,
+                "available": len(pt_list) >= 2,
             }
             if current_price is not None and pt_list:
                 trend["current_price"] = current_price
             result.append(trend)
+        if not any(trend["available"] for trend in result):
+            return {"ok": False, "error": "所有指数分时数据暂不可用", "trends": result}
         return {"ok": True, "trends": result}
     except Exception as e:
         log.error("/api/market-trends 异常", exc_info=True)

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,43 @@ from src import fund_api_market
 
 
 class TestMarketTrends(unittest.TestCase):
+    def test_failed_symbol_does_not_hide_other_trends(self) -> None:
+        today = datetime.date.today().isoformat()
+        good_points = json.dumps([
+            {"day": f"{today} 09:35:00", "close": "100"},
+            {"day": f"{today} 09:40:00", "close": "101"},
+        ])
+        live_data = {"ok": True, "is_trading": False, "indices": []}
+
+        with patch.object(fund_api_market, "api_market_indices", return_value=live_data), \
+                patch.object(fund_api_market, "fetch", side_effect=["", good_points, good_points]), \
+                patch.object(fund_api_market, "_fetch_pre_close", return_value=99.0):
+            response = fund_api_market._api_market_trends_impl()
+
+        self.assertTrue(response["ok"])
+        self.assertEqual(len(response["trends"]), 3)
+        self.assertFalse(response["trends"][0]["available"])
+        self.assertEqual(len(response["trends"][1]["points"]), 2)
+        self.assertEqual(len(response["trends"][2]["points"]), 2)
+
+    def test_failed_refresh_uses_recent_successful_cache(self) -> None:
+        key = "market-test-stale-fallback"
+        cached = {"ok": True, "trends": [{"symbol": "sh000001", "points": [1, 2]}]}
+        previous = fund_api_market._MARKET_CACHE.get(key)
+        fund_api_market._MARKET_CACHE[key] = (time.time() - 30, cached)
+        try:
+            with patch.object(fund_api_market, "_is_trading_time_now", return_value=True):
+                response = fund_api_market._market_cached(
+                    key, 15, lambda: {"ok": False, "error": "upstream empty response"})
+            self.assertTrue(response["ok"])
+            self.assertEqual(response["trends"][0]["points"], [1, 2])
+            self.assertTrue(response["stale"])
+        finally:
+            if previous is None:
+                fund_api_market._MARKET_CACHE.pop(key, None)
+            else:
+                fund_api_market._MARKET_CACHE[key] = previous
+
     def test_trend_ends_at_matching_live_index_price(self) -> None:
         today = datetime.date.today().isoformat()
         raw_points = json.dumps([
