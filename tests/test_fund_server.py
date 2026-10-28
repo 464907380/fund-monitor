@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # 在 import fund_server 前 mock socket 以避免实际绑定端口
 with patch("socketserver.TCPServer.server_bind"), \
      patch("socketserver.TCPServer.server_activate"):
+    import fund_server
     from fund_server import Handler
 
 
@@ -138,9 +139,6 @@ class TestFundServerRoutes(unittest.TestCase):
             self.assertEqual(args[0], 404)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_api_fund_intraday(self):
         """GET /api/fund-intraday 返回持仓估算分时"""
         h = make_handler("GET", "/api/fund-intraday?code=001438")
@@ -161,3 +159,30 @@ if __name__ == "__main__":
             h.do_GET()
         args = mock_send.call_args[0]
         self.assertEqual(args[0], 400)
+
+    def test_api_stock_fin_report_invalid_code(self):
+        """GET /api/stock-fin-report 非 6 位代码返回 400"""
+        h = make_handler("GET", "/api/stock-fin-report?code=abc")
+        with patch.object(h, "_send") as mock_send:
+            h.do_GET()
+        self.assertEqual(mock_send.call_args[0][0], 400)
+
+    def test_api_stock_fin_report(self):
+        """GET /api/stock-fin-report 返回结构化财报分析"""
+        h = make_handler("GET", "/api/stock-fin-report?code=600519&market=sh")
+        payload = {"ok": True, "code": "600519", "score": 75.0,
+                   "dimensions": [], "trend": [], "risks": []}
+        with patch.object(fund_server, "_f10_cache",
+                          {"fgl_600519": [1.0, "<html>report</html>"]}, create=True), \
+                patch.object(fund_server, "_f10_disk_loaded", True, create=True), \
+                patch.object(fund_server, "_fgl_needs_refresh", return_value=False), \
+                patch("stock_fin_report.build_fin_report", return_value=payload), \
+                patch("fund_utils.fetch_bytes", return_value=None), \
+                patch.object(h, "_send") as mock_send:
+            h.do_GET()
+        args = mock_send.call_args[0]
+        self.assertEqual(args[0], 200)
+        self.assertEqual(json.loads(args[2])["score"], 75.0)
+
+if __name__ == "__main__":
+    unittest.main()

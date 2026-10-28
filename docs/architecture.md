@@ -5,6 +5,7 @@
 ├── src/                     # 核心代码
 │   ├── fund_server.py       # HTTP 服务器（入口），提供 Web API
 │   ├── fund_api_intraday.py # 自选基金当天分时图（前十大持仓估算）
+│   ├── stock_fin_report.py  # 个股财报详细分析（多期指标+六维评分）
 │   ├── fund_recommend.py    # 全市场基金推荐引擎（评分+筛选）
 │   ├── fund_render.py       # HTML 表格渲染（自选表+推荐表）
 │   ├── fund_scoring.py      # 评分模型（20维分段线性评分）
@@ -41,6 +42,7 @@
 |------|------|
 | `fund_server.py` | HTTP 服务，处理所有前端 API 请求，管理子进程 |
 | `fund_api_intraday.py` | 用前十大重仓股 5 分钟行情合成基金当天分时估算曲线 |
+| `stock_fin_report.py` | 解析 FGL 多期财报指标，生成财务评分、趋势和风险提示 |
 | `fund_recommend.py` | 全市场基金扫描、评分、筛选、排序 |
 | `fund_render.py` | 生成自选基金表和市场优选表的 HTML |
 | `fund_scoring.py` | 20 维度评分模型定义和计算 |

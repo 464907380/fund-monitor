@@ -1670,6 +1670,107 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
 
+        if parsed.path == "/api/stock-fin-report":
+            """个股财报详细分析（FGL 多期指标 + 实时估值，5 分钟缓存）"""
+            try:
+                q = urllib.parse.parse_qs(parsed.query)
+                code = q.get("code", [""])[0].strip()
+                market = q.get("market", [""])[0].strip().lower()
+                if not re.fullmatch(r"\d{6}", code):
+                    self._send(*_json_response({"ok": False, "error": "缺少有效code参数(6位数字)"}, 400))
+                    return
+                if code.startswith(("6", "9")):
+                    market = "sh"
+                elif code.startswith(("0", "3")):
+                    market = "sz"
+                if market not in ("sh", "sz"):
+                    self._send(*_json_response({
+                        "ok": False,
+                        "error": "该股票为港股/其他市场，暂无 A 股财报数据",
+                    }))
+                    return
+
+                _rc = globals().setdefault("_fin_report_cache", {})
+                _now = time.time()
+                _hit = _rc.get(code)
+                if _hit and _now - _hit[0] < 300:
+                    self._send(*_json_response(_hit[1]))
+                    return
+
+                _f10_cache = globals().setdefault("_f10_cache", {})
+                if not globals().get("_f10_disk_loaded"):
+                    _f10_cache.update(_load_f10_disk())
+                    globals()["_f10_disk_loaded"] = True
+
+                _fgl_entry = _f10_cache.get(f"fgl_{code}")
+                _need_fgl = (not _fgl_entry or not _fgl_entry[1]
+                             or _fgl_needs_refresh(_fgl_entry[1], _fgl_entry[0], _now))
+                if _need_fgl:
+                    try:
+                        import urllib.request as _ur
+                        _url = (f"https://vip.stock.finance.sina.com.cn/corp/go.php/"
+                                f"vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml")
+                        _req = _ur.Request(_url, headers={"User-Agent": "Mozilla/5.0"})
+                        with _ur.urlopen(_req, timeout=4) as _resp:
+                            _html = _resp.read().decode("gbk", errors="ignore")
+                        if _html:
+                            _f10_cache[f"fgl_{code}"] = (_now, _html)
+                            _save_f10_disk(_f10_cache)
+                            _fgl_entry = _f10_cache[f"fgl_{code}"]
+                    except Exception as _e:
+                        log.debug("财报页刷新失败 %s: %s", code, _e)
+                if not _fgl_entry or not _fgl_entry[1]:
+                    self._send(*_json_response({
+                        "ok": False, "code": code,
+                        "error": "暂时无法获取该股票的财报数据",
+                    }))
+                    return
+
+                # 公司概况只读持仓页已预取的缓存：没有就不阻塞财报分析（避免再等 4~6 秒）
+                _corp_entry = _f10_cache.get(f"corp_{code}")
+                _corp_html = _corp_entry[1] if _corp_entry and _corp_entry[1] else ""
+
+                _quote: dict = {}
+                try:
+                    from fund_utils import fetch_bytes
+                    _raw = fetch_bytes(api_url("tencent_realtime", code=f"{market}{code}"),
+                                       {"Referer": "https://gu.qq.com/",
+                                        "User-Agent": "Mozilla/5.0"},
+                                       retry_max=1, timeout=5)
+                    if _raw:
+                        _parts = _raw.decode("gbk", errors="ignore").split("~")
+
+                        def _qf(idx: int) -> float | None:
+                            try:
+                                return float(_parts[idx])
+                            except (ValueError, IndexError):
+                                return None
+
+                        if len(_parts) > 46:
+                            _quote = {
+                                "name": _parts[1],
+                                "price": _qf(3),
+                                "prev_close": _qf(4),
+                                "change_pct": _qf(32),
+                                "pe": _qf(39),
+                                "market_cap": _qf(45),
+                                "pb": _qf(46),
+                                "float_market_cap": _qf(44),
+                                "as_of": _parts[30] if len(_parts) > 30 else "",
+                            }
+                except Exception as _e:
+                    log.debug("财报估值行情失败 %s: %s", code, _e)
+
+                from stock_fin_report import build_fin_report
+                _report = build_fin_report(code, market, _fgl_entry[1], _corp_html, _quote)
+                if _report.get("ok"):
+                    _rc[code] = (_now, _report)
+                self._send(*_json_response(_report))
+            except Exception as e:
+                log.error("/api/stock-fin-report 异常", exc_info=True)
+                self._send(*_json_response({"ok": False, "error": str(e)}, 500))
+            return
+
         if parsed.path == "/api/monitor-config":
             try:
                 with open(_CONFIG_PATH, encoding="utf-8") as _fmc:
