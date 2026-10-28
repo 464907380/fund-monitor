@@ -64,7 +64,7 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
     dim_names = [d[0] for d in sorted(SCORE_DIMS, key=lambda x: -x[2]) if d[0] != "当日涨跌"]
     _dim_desc = {d[0]: d[3] for d in SCORE_DIMS}
     parts = ['<div style="margin-top:16px;padding:0 10px;">'
-             '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">'
+             '<div id="fundTableScroll" style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">'
              '<thead><tr style="background:#2a2a2a;">'
              '<th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #333;white-space:nowrap;">代码</th>'
              '<th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #333;white-space:nowrap;">基金名</th>'

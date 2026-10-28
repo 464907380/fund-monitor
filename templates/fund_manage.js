@@ -376,44 +376,139 @@ function _resumeRecommendProgress() {
 }
 
 // ── 自选基金自动刷新 ──
-var _autoRefreshTimer = null;
-var _autoRefreshCountdown = null;
+var _autoRefreshTimer = null;          // 每秒检查一次，不再用两个定时器互相打架
 var _autoRefreshEnabled = false;
-var _autoRefreshTicks = 0;
-var _autoRefreshInterval = 600; // 默认10分钟（秒） // 距下次刷新的秒数
+var _autoRefreshInterval = 600;       // 默认10分钟（秒）
+var _autoRefreshNextAt = 0;           // 下次刷新时间戳（用绝对时间，切后台也不漂移）
+var _autoRefreshInFlight = false;
+var _autoRefreshLastAt = 0;
+var _autoRefreshLastOk = null;
+var _autoRefreshStatusTimer = null;
+
+/** 当前 A 股时段：open / lunch / closed。节假日由 _isTradingTime 兜底。 */
+function _marketSessionNow() {
+  var d = new Date();
+  var day = d.getDay();
+  if (day === 0 || day === 6) return 'closed';
+  var mins = d.getHours() * 60 + d.getMinutes();
+  if (mins >= 570 && mins < 690) return 'open';   // 9:30-11:30
+  if (mins >= 780 && mins < 900) return 'open';   // 13:00-15:00
+  if (mins >= 690 && mins < 780) return 'lunch';  // 午休
+  return 'closed';
+}
+
+function _fmtClock(ts) {
+  if (!ts) return '--:--:--';
+  var d = new Date(ts);
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function _setAutoStatus(text, color) {
+  var el = document.getElementById('fundAutoRefreshStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = color || '#555';
+  el.title = text || '';
+}
+
+function _clearAutoStatusLater(ms) {
+  if (_autoRefreshStatusTimer) clearTimeout(_autoRefreshStatusTimer);
+  _autoRefreshStatusTimer = setTimeout(function() {
+    if (!_autoRefreshEnabled) _setAutoStatus('');
+  }, ms);
+}
+
+function _refreshAutoBtnUI() {
+  var btn = document.getElementById('fundAutoRefreshBtn');
+  if (!btn) return;
+  if (_autoRefreshEnabled) {
+    btn.style.borderColor = '#42a5f5';
+    btn.style.color = '#42a5f5';
+    btn.textContent = '🔄 自动刷新中';
+  } else {
+    btn.style.borderColor = 'rgba(255,255,255,0.1)';
+    btn.style.color = '#888';
+    btn.textContent = '🔄 自动刷新';
+  }
+}
+
+function _startAutoRefreshTicker() {
+  if (_autoRefreshTimer) clearInterval(_autoRefreshTimer);
+  _autoRefreshTimer = setInterval(_autoRefreshTick, 1000);
+}
+
+function _updateCountdownDisplay(remain) {
+  if (!_autoRefreshEnabled) return;
+  if (remain === undefined) {
+    remain = Math.ceil((_autoRefreshNextAt - Date.now()) / 1000);
+  }
+  if (remain < 0) remain = 0;
+  var min = Math.floor(remain / 60);
+  var sec = remain % 60;
+  var prefix = _autoRefreshLastOk === false ? '上次刷新失败 · '
+             : (_autoRefreshLastAt ? ('已更新 ' + _fmtClock(_autoRefreshLastAt) + ' · ') : '');
+  var tail = min > 0 ? (min + '分' + (sec < 10 ? '0' : '') + sec + '秒') : (sec + '秒');
+  _setAutoStatus(prefix + '下次 ' + tail, _autoRefreshLastOk === false ? '#e0a030' : '#555');
+}
+
+function _autoRefreshTick() {
+  if (!_autoRefreshEnabled) return;
+  var session = _marketSessionNow();
+  if (session === 'closed') {
+    _stopAutoRefresh(true);
+    return;
+  }
+  if (session === 'lunch') {
+    _setAutoStatus('午间休市，13:00 继续', '#888');
+    return;
+  }
+  if (document.hidden) {
+    _setAutoStatus('页面在后台，已暂停刷新', '#888');
+    return;
+  }
+  if (_autoRefreshInFlight) return;
+  var remain = Math.ceil((_autoRefreshNextAt - Date.now()) / 1000);
+  if (remain <= 0) {
+    _doAutoRefresh(false);
+    return;
+  }
+  _updateCountdownDisplay(remain);
+}
+
+function _stopAutoRefresh(closed) {
+  _autoRefreshEnabled = false;
+  if (_autoRefreshTimer) { clearInterval(_autoRefreshTimer); _autoRefreshTimer = null; }
+  if (_autoRefreshStatusTimer) { clearTimeout(_autoRefreshStatusTimer); _autoRefreshStatusTimer = null; }
+  _refreshAutoBtnUI();
+  if (closed) {
+    _setAutoStatus('已收盘，自动刷新停止', '#888');
+    _clearAutoStatusLater(5000);
+  } else {
+    _setAutoStatus('');
+  }
+  _savePref('fundAutoRefresh', '0');
+}
 
 function toggleAutoRefresh() {
-  var btn = document.getElementById('fundAutoRefreshBtn');
-  var statusEl = document.getElementById('fundAutoRefreshStatus');
   if (_autoRefreshEnabled) {
-    // 关闭
-    _autoRefreshEnabled = false;
-    if (_autoRefreshTimer) { clearInterval(_autoRefreshTimer); _autoRefreshTimer = null; }
-    if (_autoRefreshCountdown) { clearInterval(_autoRefreshCountdown); _autoRefreshCountdown = null; }
-    if (btn) { btn.style.borderColor = 'rgba(255,255,255,0.1)'; btn.style.color = '#888'; btn.textContent = '🔄 自动刷新'; }
-    if (statusEl) statusEl.textContent = '';
-    _savePref('fundAutoRefresh', '0');
-  } else {
-    // 检查时间
-    if (!_isTradingTime) {
-      if (statusEl) statusEl.textContent = '非交易时间';
-      setTimeout(function() { if (statusEl) statusEl.textContent = ''; }, 3000);
-      return;
-    }
-    // 开启
-    _autoRefreshEnabled = true;
-    _autoRefreshTicks = _autoRefreshInterval;
-    if (btn) { btn.style.borderColor = '#42a5f5'; btn.style.color = '#42a5f5'; btn.textContent = '🔄 自动刷新中'; }
-    _updateCountdownDisplay();
-    _autoRefreshCountdown = setInterval(function() {
-      _autoRefreshTicks--;
-      if (_autoRefreshTicks <= 0) _autoRefreshTicks = 0;
-      _updateCountdownDisplay();
-    }, 1000);
-    _doAutoRefresh();
-    _savePref('fundAutoRefresh', '1');
-    _autoRefreshTimer = setInterval(_doAutoRefresh, _autoRefreshInterval * 1000);
+    _stopAutoRefresh(false);
+    return;
   }
+  if (!_isTradingTime || _marketSessionNow() === 'closed') {
+    _setAutoStatus('非交易时间，无法开启', '#888');
+    _clearAutoStatusLater(3000);
+    return;
+  }
+  _autoRefreshEnabled = true;
+  _autoRefreshLastAt = 0;
+  _autoRefreshLastOk = null;
+  _refreshAutoBtnUI();
+  _autoRefreshNextAt = Date.now();
+  _startAutoRefreshTicker();
+  _updateCountdownDisplay(0);
+  _doAutoRefresh(false);
+  _savePref('fundAutoRefresh', '1');
 }
 
 /** 保存偏好设置到服务端 */
@@ -424,52 +519,93 @@ function _savePref(key, val) {
     fetch(API + '/api/prefs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prefs:prefs})});
   }).catch(function(){});
 }
+
 /** 保存刷新间隔选择 */
 function _saveRefreshInterval() {
   var sel = document.getElementById('fundRefreshInterval');
   if (!sel) return;
   _autoRefreshInterval = parseInt(sel.value, 10) || 600;
   _savePref('fundRefreshInterval', String(_autoRefreshInterval));
-  // 如果正在刷新中，重置倒计时和定时器
   if (_autoRefreshEnabled) {
-    _autoRefreshTicks = _autoRefreshInterval;
+    _autoRefreshNextAt = Date.now() + _autoRefreshInterval * 1000;
     _updateCountdownDisplay();
-    if (_autoRefreshTimer) {
-      clearInterval(_autoRefreshTimer);
-      _autoRefreshTimer = setInterval(_doAutoRefresh, _autoRefreshInterval * 1000);
-    }
   }
 }
 
-function _updateCountdownDisplay() {
-  if (!_autoRefreshEnabled) return;
-  var statusEl = document.getElementById('fundAutoRefreshStatus');
-  var min = Math.floor(_autoRefreshTicks / 60);
-  var sec = _autoRefreshTicks % 60;
-  if (statusEl) statusEl.textContent = min + '分' + (sec < 10 ? '0' : '') + sec + '秒后刷新';
-}
-
-function _doAutoRefresh() {
-  if (!_autoRefreshEnabled) return;
-  // 收盘后（≥15:00）自动停止自动刷新
-  if (new Date().getHours() >= 15) {
-    toggleAutoRefresh();
+function _finishRefresh(manual, failed) {
+  _autoRefreshInFlight = false;
+  var btn = document.getElementById('fundManualRefreshBtn');
+  if (btn) { btn.disabled = false; btn.textContent = '⟳ 立即刷新'; }
+  if (_autoRefreshEnabled) {
+    if (failed) {
+      _autoRefreshNextAt = Date.now() + Math.min(60, _autoRefreshInterval) * 1000;
+      _setAutoStatus('刷新失败，稍后自动重试', '#e0a030');
+    } else {
+      _autoRefreshNextAt = Date.now() + _autoRefreshInterval * 1000;
+      _updateCountdownDisplay();
+    }
     return;
   }
-  _autoRefreshTicks = _autoRefreshInterval;
-  var statusEl = document.getElementById('fundAutoRefreshStatus');
-  if (statusEl) statusEl.textContent = '刷新中...';
-  _updateCountdownDisplay();
-  fetch(API + '/api/fund-table?fresh=1&_t=' + Date.now()).then(function(r){ return r.ok ? r.text() : null; }).then(function(h){
-    if (h && h.indexOf('<tbody>') > 0) {
-      var ct = document.getElementById('fundFullTable');
-      if (ct) { ct.innerHTML = h; setupDragSort(); }
-    }
-    if (statusEl && _autoRefreshEnabled) _updateCountdownDisplay();
-  }).catch(function(){
-    if (statusEl && _autoRefreshEnabled) _updateCountdownDisplay();
-  });
+  if (manual) {
+    _setAutoStatus(failed ? '刷新失败' : ('已更新 ' + _fmtClock(_autoRefreshLastAt)),
+                   failed ? '#e0a030' : '#66bb6a');
+    _clearAutoStatusLater(5000);
+  }
 }
+
+function _doAutoRefresh(manual) {
+  if (_autoRefreshInFlight) return;
+  if (!manual) {
+    if (!_autoRefreshEnabled) return;
+    if (_marketSessionNow() !== 'open') return;
+  }
+  _autoRefreshInFlight = true;
+  var btn = document.getElementById('fundManualRefreshBtn');
+  if (btn && manual) { btn.disabled = true; btn.textContent = '刷新中...'; }
+  _setAutoStatus(manual ? '手动刷新中...' : '刷新中...', '#42a5f5');
+  var ct = document.getElementById('fundFullTable');
+  var before = ct ? ct.innerHTML : '';
+  fetch(API + '/api/fund-table?fresh=1&_t=' + Date.now())
+    .then(function(r){ return r.ok ? r.text() : null; })
+    .then(function(h){
+      if (!h || h.indexOf('<tbody>') < 0) throw new Error('表格数据为空');
+      // 内容没变化就不动 DOM，避免表格闪一下、滚动条跳回顶部
+      if (ct && h !== before) {
+        // 在替换前一刻记录滚动位置，避免请求期间用户滚动后被拉回原处
+        var scroller = document.getElementById('fundTableScroll');
+        var tableScrollTop = scroller ? scroller.scrollTop : 0;
+        var tableScrollLeft = scroller ? scroller.scrollLeft : 0;
+        var pageX = window.scrollX;
+        var pageY = window.scrollY;
+        ct.innerHTML = h;
+        var nextScroller = document.getElementById('fundTableScroll');
+        if (nextScroller) {
+          nextScroller.scrollTop = tableScrollTop;
+          nextScroller.scrollLeft = tableScrollLeft;
+        }
+        window.scrollTo(pageX, pageY);
+        setupDragSort();
+        setTimeout(freezeLeftColumns, 0);
+      }
+      _autoRefreshLastAt = Date.now();
+      _autoRefreshLastOk = true;
+      _finishRefresh(manual, false);
+    })
+    .catch(function(){
+      _autoRefreshLastOk = false;
+      _finishRefresh(manual, true);
+    });
+}
+
+// 切回页面时，如果已经错过刷新时间，立刻补一次（后台时不会反复请求）
+document.addEventListener('visibilitychange', function(){
+  if (!document.hidden && _autoRefreshEnabled
+      && _marketSessionNow() === 'open'
+      && Date.now() >= _autoRefreshNextAt
+      && !_autoRefreshInFlight) {
+    _doAutoRefresh(false);
+  }
+});
 
 // ── 交易时间判断（统一入口，节省流量）──
 var _isTradingTime = false;
