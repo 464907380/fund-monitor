@@ -512,7 +512,10 @@ def _json_response(data, status=200):
 
 # 个股详情缓存（FGL财务指标/日K线/公司概况）存储逻辑在 fund_stock_data 共享模块，
 # fund_server 与 fund_recommend 共用（点击持仓读取 + 推荐后顺带预取积累）
-from fund_stock_data import load_stock_cache as _load_f10_disk, save_stock_cache as _save_f10_disk
+from fund_stock_data import (load_stock_cache as _load_f10_disk,
+                             save_stock_cache as _save_f10_disk,
+                             fgl_needs_refresh as _fgl_needs_refresh,
+                             parse_report_date as _parse_fgl_report_date)
 
 
 def _hidden_run_kw() -> dict:
@@ -1122,9 +1125,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     _fgl_urls = {}
                     for sc in _fgl_codes:
                         ck = f"fgl_{sc}"
-                        # 财务指标长期保存：有缓存且 90 天内直接用；跨报告期(季度)后重抓更新
+                        # 财务指标按缓存里的「报告日期」判断是否过期；报告期已过但上游
+                        # 还没更新时每天最多重试一次，避免把 Q1 数据一直当成最新
                         _fe = _f10_cache.get(ck)
-                        if _fe and _fe[1] and _f10_now - _fe[0] < 90 * 86400:
+                        if _fe and _fe[1] and not _fgl_needs_refresh(_fe[1], _fe[0], _f10_now):
                             continue
                         _fgl_urls[sc] = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{sc}/displaytype/4.phtml"
                     if _fgl_urls:
@@ -1151,13 +1155,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         fgl_html = cached[1]
                         # 从原始HTML提取财报报告日期（"报告日期"行第一列日期）
-                        h["fgl_date"] = ""
-                        _fgl_date_m = _f10_re.search(
-                            r'<strong>\s*报告日期\s*</strong></td>\s*<td[^>]*>(\d{4}-\d{2}-\d{2})',
-                            fgl_html
-                        )
-                        if _fgl_date_m:
-                            h["fgl_date"] = _fgl_date_m.group(1)
+                        h["fgl_date"] = _parse_fgl_report_date(fgl_html)
                         # 解析财务指标
                         fgl_rows = _f10_re.findall(
                             r'<tr[^>]*>'

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """持仓个股详情数据（日K线/财务指标FGL/公司概况）的 SQLite 存储 + 批量预取。
 
 - 长期保存（不裁剪），增量更新：K线每天补最新、FGL跨报告期、概况长期
@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import re
 import time
 from typing import Callable
 
@@ -114,9 +115,56 @@ _KLINE_INC_TPL = ("https://money.finance.sina.com.cn/quotes_service/api/json_v2.
                   "CN_MarketData.getKLineData?symbol={mk}{code}&scale=240&ma=no&datalen={dl}")
 _FGL_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vFD_FinancialGuideLine/stockid/{code}/displaytype/4.phtml"
 _CORP_TPL = "https://vip.stock.finance.sina.com.cn/corp/go.php/vCI_CorpInfo/stockid/{code}.phtml"
-# 缓存有效周期（与点击持仓端阈值一致）：FGL财务指标按财报季度(90天)，概况几乎不变(365天)
+# 缓存有效周期（与点击持仓端阈值一致）：FGL财务指标按报告期判断，概况几乎不变(365天)
 _FGL_TTL = 90 * 86400
 _CORP_TTL = 365 * 86400
+_FGL_RETRY_INTERVAL = 86400  # 报告期已过期但上游还没更新时，同一只股票每天最多重试一次
+_REPORT_DATE_RE = re.compile(
+    r'<strong>\s*报告日期\s*</strong></td>\s*<td[^>]*>\s*(\d{4}-\d{2}-\d{2})'
+)
+
+
+def parse_report_date(html: str) -> str:
+    """从新浪 FGL 财务指标页提取最新报告期（YYYY-MM-DD），失败返回空串。"""
+    if not html:
+        return ""
+    match = _REPORT_DATE_RE.search(html)
+    return match.group(1) if match else ""
+
+
+def latest_expected_report_date(today: _dt.date | None = None) -> str:
+    """当前时点 A 股「理应已披露」的最新报告期。
+
+    披露截止日：一季报 4/30、半年报 8/31、三季报 10/31、年报次年 4/30。
+    取截止日后的最近报告期，避免在报告期内过早把旧数据当最新。
+    """
+    day = today or _dt.date.today()
+    year = day.year
+    if day >= _dt.date(year, 11, 1):
+        return f"{year}-09-30"
+    if day >= _dt.date(year, 9, 1):
+        return f"{year}-06-30"
+    if day >= _dt.date(year, 5, 1):
+        return f"{year}-03-31"
+    return f"{year - 1}-09-30"
+
+
+def fgl_needs_refresh(html: str, cached_ts: float, now: float | None = None,
+                      fallback_ttl: float = _FGL_TTL) -> bool:
+    """判断 FGL 缓存是否需要重抓。
+
+    优先看缓存里的「报告日期」：比当前应披露报告期旧就重抓；但同一只股票
+    每天最多重试一次（上游报告可能晚几天才更新）。报告日期解析失败时退回
+    按缓存年龄判断。
+    """
+    current = time.time() if now is None else now
+    report_date = parse_report_date(html)
+    if report_date:
+        expected = latest_expected_report_date(_dt.date.fromtimestamp(current))
+        if report_date < expected:
+            return current - cached_ts >= _FGL_RETRY_INTERVAL
+        return False
+    return current - cached_ts >= fallback_ttl
 
 
 def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20, timeout: float = 6.0,
@@ -160,7 +208,13 @@ def prefetch_stock_details(stocks: list[tuple[str, str]], max_workers: int = 20,
 
     _kl_inc = {c: (m, _inc_datalen(cache[f"kline_{c}"][1])) for c, m in _uniq.items()
                if f"kline_{c}" in cache}
-    _fgl_todo = [c for c in _uniq if f"fgl_{c}" not in cache or _now - cache[f"fgl_{c}"][0] >= _FGL_TTL]
+    def _fgl_stale(code: str) -> bool:
+        entry = cache.get(f"fgl_{code}")
+        if not entry or not entry[1]:
+            return True
+        return fgl_needs_refresh(entry[1], entry[0], _now)
+
+    _fgl_todo = [c for c in _uniq if _fgl_stale(c)]
     _corp_todo = [c for c in _uniq if f"corp_{c}" not in cache or _now - cache[f"corp_{c}"][0] >= _CORP_TTL]
     added = 0
     # 进度计数：总工作量=各块待拉条数之和（K线全量/增量/FGL/概况）
