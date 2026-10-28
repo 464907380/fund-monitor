@@ -2075,6 +2075,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            f"<p style=\"color:#ef5350;\">获取基金表格失败: {e}</p>".encode("utf-8"))
             return
 
+        if parsed.path == "/api/fund-intraday":
+            """基金当天分时图（前十大持仓估算），供走势弹窗「今日分时」使用。"""
+            try:
+                _code = params.get("code", [""])[0].strip()
+                if not re.fullmatch(r"\d{6}", _code):
+                    self._send(*_json_response({"ok": False, "error": "code 格式错误"}, 400))
+                    return
+                from fund_api_intraday import api_fund_intraday
+                self._send(*_json_response(api_fund_intraday(_code)))
+            except Exception as e:
+                log.error("/api/fund-intraday 异常", exc_info=True)
+                self._send(*_json_response({"ok": False, "error": str(e)}, 500))
+            return
+
         if parsed.path == "/api/fund-trend":
             """按周期返回基金净值走势（日涨跌序列），供前端折线图切换周期。
             months=N → 最近N自然月（口径与官方近N月收益一致，累计=表格阶段收益）；

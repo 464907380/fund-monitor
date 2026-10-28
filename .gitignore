@@ -113,6 +113,8 @@ Thumbs.db
 # 静态分析 / 测试缓存
 .mypy_cache/
 .pytest_cache/
+.pytest_tmp/
+data/pytest_tmp/
 
 
 server.log

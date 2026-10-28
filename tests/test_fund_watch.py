@@ -486,3 +486,17 @@ def test_rank_percentile_str():
     assert "21.6%" in result or "%" in result
 
     assert _rank_percentile_str({}) == ""
+
+def test_estimate_from_holdings_includes_hk(monkeypatch):
+    """港股持仓必须纳入估算分母（此前只算 sh/sz，港股基金涨跌严重失真）"""
+    import fund_watch
+    holds = [
+        {"n": "贵州茅台", "c": "600519", "p": 50.0, "m": "sh"},
+        {"n": "腾讯控股", "c": "00700", "p": 50.0, "m": "hk"},
+    ]
+    monkeypatch.setattr(fund_watch, "_parse_holdings", lambda code: holds)
+    monkeypatch.setattr(
+        fund_watch, "_fetch_stock_quotes_batch",
+        lambda codes: {"sh600519": ("贵州茅台", 2.0), "hk00700": ("腾讯控股", -2.0)},
+    )
+    assert fund_watch._estimate_from_holdings("005827") == 0.0

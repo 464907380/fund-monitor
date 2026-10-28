@@ -140,3 +140,24 @@ class TestFundServerRoutes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_api_fund_intraday(self):
+        """GET /api/fund-intraday 返回持仓估算分时"""
+        h = make_handler("GET", "/api/fund-intraday?code=001438")
+        payload = {"ok": True, "code": "001438", "date": "2026-10-28",
+                   "points": [{"t": "09:35", "off": 5, "pct": 1.0}]}
+        with patch("fund_api_intraday.api_fund_intraday", return_value=payload) as mock_api, \
+                patch.object(h, "_send") as mock_send:
+            h.do_GET()
+        args = mock_send.call_args[0]
+        self.assertEqual(args[0], 200)
+        self.assertTrue(json.loads(args[2])["ok"])
+        mock_api.assert_called_once_with("001438")
+
+    def test_api_fund_intraday_invalid_code(self):
+        """GET /api/fund-intraday 非 6 位代码返回 400"""
+        h = make_handler("GET", "/api/fund-intraday?code=abc")
+        with patch.object(h, "_send") as mock_send:
+            h.do_GET()
+        args = mock_send.call_args[0]
+        self.assertEqual(args[0], 400)

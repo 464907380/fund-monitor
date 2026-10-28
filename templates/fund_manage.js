@@ -1,4 +1,4 @@
-﻿const API = '';
+const API = '';
 let funds = [];
 let pendingCode = null;
 var _recCancelled = false;
@@ -3630,9 +3630,13 @@ function showStockAssess(name,fullCode,code,fundCode,fundPct,fundName){
 }
 
 
-// 走势图放大弹窗（支持近1月/近3月/近6月/近1年周期切换）
-var _trendModal = { svg:null, crosshair:null, tooltip:null, pts:[], w:400, h:200, pad:30, code:'', name:'' };
+// 走势图放大弹窗（今日分时 + 近1月/近3月/近6月/近1年/近2年/近3年）
+var _trendModal = {
+  svg:null, crosshair:null, tooltip:null, pts:[], w:460, h:220, pad:40,
+  code:'', name:'', mode:'', timer:null, loading:false, initial:null, reqId:0
+};
 var _TREND_RANGES = [
+  {label:'今日分时', months:0},
   {label:'近1月', months:1},
   {label:'近3月', months:3},
   {label:'近6月', months:6},
@@ -3649,28 +3653,44 @@ function showTrendChart(el) {
   if (!dates || !dayVals || dayVals.length < 2) return;
   _trendModal.name = el.getAttribute('data-name') || '走势图';
   _trendModal.code = el.getAttribute('data-code') || '';
+  _trendModal.initial = { dates: dates, vals: dayVals };
   _openTrendModal();
-  _renderTrend(dates, dayVals);
+  _setTrendRangeActive(0);
+  _loadIntraday(false);
+}
+function showFundIntraday(code, name) {
+  if (!code) return;
+  _trendModal.name = name || '今日分时';
+  _trendModal.code = code;
+  _trendModal.initial = null;
+  _openTrendModal();
+  _setTrendRangeActive(0);
+  _loadIntraday(false);
 }
 function _openTrendModal() {
+  _stopTrendTimer();
+  _trendModal.reqId = (_trendModal.reqId || 0) + 1;  // 让上一个基金未完成的请求失效
+  _trendModal.loading = false;
   var backdrop = document.getElementById('trendBackdrop');
   if (!backdrop) {
     backdrop = document.createElement('div');
     backdrop.id = 'trendBackdrop';
     backdrop.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:99998;display:flex;align-items:center;justify-content:center;';
-    backdrop.onclick = function(){ backdrop.style.display = 'none'; };
+    backdrop.onclick = function(){ _closeTrendModal(); };
     document.body.appendChild(backdrop);
   }
   backdrop.style.display = 'flex';
+  // 大盘分时弹窗也复用同一个 backdrop，每次打开都要把关闭行为切回本弹窗
+  backdrop.onclick = function(){ _closeTrendModal(); };
   var btnHtml = '';
   for (var i = 0; i < _TREND_RANGES.length; i++) {
     var r = _TREND_RANGES[i];
     btnHtml += '<button data-months="' + r.months + '" onclick="switchTrendRange(this,' + r.months + ')" style="margin:0 3px;padding:3px 12px;border-radius:4px;border:1px solid #444;background:rgba(255,255,255,0.04);color:#ccc;font-size:12px;cursor:pointer;">' + r.label + '</button>';
   }
-  backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:520px;width:92%;" onclick="event.stopPropagation();">'
+  backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:540px;width:92%;" onclick="event.stopPropagation();">'
     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
-    + '<span style="color:#e0e0e0;font-size:14px;font-weight:600;">' + _trendModal.name + '</span>'
-    + '<span onclick="document.getElementById(\'trendBackdrop\').style.display=\'none\'" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
+    + '<span style="color:#e0e0e0;font-size:14px;font-weight:600;">' + htmlEscape(_trendModal.name) + '</span>'
+    + '<span onclick="_closeTrendModal()" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
     + '<div style="text-align:center;margin-bottom:6px;" id="trendRangeBtns">' + btnHtml + '</div>'
     + '<div id="trendTooltip" style="text-align:center;font-size:13px;color:#e0e0e0;min-height:22px;margin-bottom:6px;">\u79fb\u52a8\u9f20\u6807\u67e5\u770b</div>'
     + '<svg id="trendSvg" width="' + _trendModal.w + '" height="' + _trendModal.h + '" viewBox="0 0 ' + _trendModal.w + ' ' + _trendModal.h + '" style="display:block;margin:0 auto;background:transparent;cursor:crosshair;"></svg>'
@@ -3678,9 +3698,12 @@ function _openTrendModal() {
     + '</div>';
   _trendModal.svg = document.getElementById('trendSvg');
   _trendModal.tooltip = document.getElementById('trendTooltip');
+  _trendModal.pts = [];
+  _trendModal.mode = '';
 }
 function _renderTrend(dates, dayVals) {
   if (!dates || !dayVals || dayVals.length < 2) return;
+  _trendModal.mode = 'trend';
   // 累计用复利（连乘）计算，与数据表"近1年收益"等净值收益一致；简单相加会高估/低估波动大的基金
   var cumVals = [], cum = 1;
   for (var vi = 0; vi < dayVals.length; vi++) { cum *= (1 + dayVals[vi] / 100); cumVals.push((cum - 1) * 100); }
@@ -3725,28 +3748,210 @@ function _renderTrend(dates, dayVals) {
     tooltip.innerHTML = '\u79fb\u52a8\u9f20\u6807\u67e5\u770b';
   };
 }
-function switchTrendRange(btn, months) {
-  var tip = document.getElementById('trendLoadTip');
+function _trendPct(v) {
+  return (v >= 0 ? '+' : '') + Number(v).toFixed(2) + '%';
+}
+function _setTrendRangeActive(months) {
   var btns = document.querySelectorAll('#trendRangeBtns button');
   for (var i = 0; i < btns.length; i++) {
-    btns[i].style.borderColor = '#444';
-    btns[i].style.color = '#ccc';
-    btns[i].style.background = 'rgba(255,255,255,0.04)';
+    var m = parseInt(btns[i].getAttribute('data-months'), 10);
+    if (m === months) {
+      btns[i].style.borderColor = '#42a5f5';
+      btns[i].style.color = '#fff';
+      btns[i].style.background = 'rgba(66,165,245,0.15)';
+    } else {
+      btns[i].style.borderColor = '#444';
+      btns[i].style.color = '#ccc';
+      btns[i].style.background = 'rgba(255,255,255,0.04)';
+    }
   }
-  btn.style.borderColor = '#42a5f5';
-  btn.style.color = '#fff';
-  btn.style.background = 'rgba(66,165,245,0.15)';
-  if (tip) tip.textContent = '\u52a0\u8f7d\u4e2d\u2026';
+}
+function _stopTrendTimer() {
+  if (_trendModal.timer) {
+    clearInterval(_trendModal.timer);
+    _trendModal.timer = null;
+  }
+}
+function _startTrendTimer() {
+  _stopTrendTimer();
+  _trendModal.timer = setInterval(function(){ _loadIntraday(true); }, 60000);
+}
+function _closeTrendModal() {
+  _stopTrendTimer();
+  _trendModal.reqId = (_trendModal.reqId || 0) + 1;
+  var backdrop = document.getElementById('trendBackdrop');
+  if (backdrop) backdrop.style.display = 'none';
+  _trendModal.loading = false;
+}
+function _showIntradayMessage(msg) {
+  var svg = _trendModal.svg;
+  if (!svg) return;
+  var w = _trendModal.w, h = _trendModal.h;
+  svg.innerHTML = '<text x="' + (w / 2) + '" y="' + (h / 2) + '" text-anchor="middle" fill="#777" font-size="12">' + htmlEscape(msg || '') + '</text>';
+  _trendModal.pts = [];
+  if (_trendModal.tooltip) _trendModal.tooltip.innerHTML = '&nbsp;';
+}
+function _loadIntraday(silent) {
+  var tip = document.getElementById('trendLoadTip');
+  if (!_trendModal.code) {
+    if (tip) tip.textContent = '\u7f3a\u5c11\u57fa\u91d1\u4ee3\u7801\uff0c\u65e0\u6cd5\u52a0\u8f7d\u5206\u65f6';
+    return;
+  }
+  if (_trendModal.loading) return;
+  _trendModal.loading = true;
+  var reqId = ++_trendModal.reqId;
+  if (!silent) {
+    if (tip) { tip.textContent = '\u52a0\u8f7d\u5206\u65f6\u4f30\u7b97\u2026'; tip.style.color = '#666'; }
+    _showIntradayMessage('\u52a0\u8f7d\u4e2d\u2026');
+  }
+  fetch(API + '/api/fund-intraday?code=' + encodeURIComponent(_trendModal.code) + '&_t=' + Date.now())
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (reqId !== _trendModal.reqId) return;  // 弹窗已关闭/已切基金/已切周期
+      _trendModal.loading = false;
+      if (!d || !d.ok) {
+        var msg = (d && d.error) || '\u5206\u65f6\u6570\u636e\u6682\u4e0d\u53ef\u7528';
+        if (silent) { if (tip) tip.textContent = '\u5237\u65b0\u5931\u8d25\uff1a' + msg; return; }
+        _showIntradayMessage(msg);
+        if (tip) { tip.textContent = msg; tip.style.color = '#e0a030'; }
+        // 服务端无持仓/覆盖率过低时，回退到表格自带的近3月走势，避免弹窗空白
+        if (_trendModal.initial && _trendModal.initial.dates && _trendModal.initial.vals) {
+          _renderTrend(_trendModal.initial.dates, _trendModal.initial.vals);
+          _setTrendRangeActive(3);
+          if (tip) tip.textContent = msg + ' \u00b7 \u5df2\u5207\u6362\u5230\u8fd13\u6708\u8d70\u52bf';
+        }
+        return;
+      }
+      if (!d.points || d.points.length < 2) {
+        if (silent) { if (tip) tip.textContent = '\u5237\u65b0\u5931\u8d25\uff1a\u6570\u636e\u4e0d\u8db3'; return; }
+        _showIntradayMessage('\u5f53\u65e5\u5206\u65f6\u6570\u636e\u4e0d\u8db3');
+        if (tip) tip.textContent = '\u5f53\u65e5\u5206\u65f6\u6570\u636e\u4e0d\u8db3';
+        return;
+      }
+      _renderIntraday(d);
+      if (d.is_trading) _startTrendTimer(); else _stopTrendTimer();
+    })
+    .catch(function(){
+      if (reqId !== _trendModal.reqId) return;
+      _trendModal.loading = false;
+      if (silent) { if (tip) tip.textContent = '\u5237\u65b0\u5931\u8d25'; return; }
+      _showIntradayMessage('\u8bf7\u6c42\u5931\u8d25');
+      if (tip) { tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; tip.style.color = '#e0a030'; }
+    });
+}
+function _renderIntraday(d) {
+  var svg = _trendModal.svg;
+  if (!svg) return;
+  var raw = d.points || [];
+  if (raw.length < 2) { _showIntradayMessage('\u5f53\u65e5\u5206\u65f6\u6570\u636e\u4e0d\u8db3'); return; }
+
+  var ptsData = [], vals = [];
+  for (var i = 0; i < raw.length; i++) {
+    var v = parseFloat(raw[i].pct);
+    if (!isFinite(v)) v = 0;
+    var off = parseFloat(raw[i].off);
+    if (!isFinite(off)) off = 0;
+    ptsData.push({ t: raw[i].t || '', off: off, pct: v, nav: raw[i].nav });
+    vals.push(v);
+  }
+  var w = _trendModal.w, h = _trendModal.h, pad = _trendModal.pad;
+  var cw = w - pad * 2, ch = h - pad * 2;
+  var minV = Math.min.apply(null, vals.concat([0]));
+  var maxV = Math.max.apply(null, vals.concat([0]));
+  if (maxV - minV < 0.2) { minV -= 0.1; maxV += 0.1; }
+  var range = maxV - minV || 1;
+  var y0 = pad + ch - (0 - minV) / range * ch;
+  var pts = [];
+  for (var j = 0; j < ptsData.length; j++) {
+    var off2 = Math.max(0, Math.min(240, ptsData[j].off));
+    var x = pad + off2 / 240 * cw;
+    var y = pad + ch - (ptsData[j].pct - minV) / range * ch;
+    pts.push({ x: x, y: y, t: ptsData[j].t, pct: ptsData[j].pct, nav: ptsData[j].nav, off: off2 });
+  }
+  _trendModal.pts = pts;
+  _trendModal.mode = 'intraday';
+
+  var last = pts[pts.length - 1];
+  var lineColor = last.pct >= 0 ? '#ef5350' : '#66bb6a';
+  var polyPts = pts.map(function(p){ return p.x.toFixed(1) + ',' + p.y.toFixed(1); }).join(' ');
+  var areaPts = polyPts + ' ' + last.x.toFixed(1) + ',' + y0.toFixed(1) + ' ' + pts[0].x.toFixed(1) + ',' + y0.toFixed(1);
+
+  var parts = [];
+  parts.push('<line x1="' + pad + '" y1="' + y0.toFixed(1) + '" x2="' + (pad + cw) + '" y2="' + y0.toFixed(1) + '" stroke="#666" stroke-width="1" stroke-dasharray="4,3"/>');
+  parts.push('<text x="' + (pad - 5) + '" y="' + (y0 + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#777">0%</text>');
+  parts.push('<text x="' + (pad - 5) + '" y="' + (pad + 3) + '" text-anchor="end" font-size="9" fill="#777">' + _trendPct(maxV) + '</text>');
+  parts.push('<text x="' + (pad - 5) + '" y="' + (pad + ch) + '" text-anchor="end" font-size="9" fill="#777">' + _trendPct(minV) + '</text>');
+  parts.push('<line x1="' + (pad + cw / 2) + '" y1="' + pad + '" x2="' + (pad + cw / 2) + '" y2="' + (pad + ch) + '" stroke="#333" stroke-width="1"/>');
+  parts.push('<text x="' + pad + '" y="' + (h - 10) + '" text-anchor="start" font-size="9" fill="#777">09:30</text>');
+  parts.push('<text x="' + (pad + cw / 2) + '" y="' + (h - 10) + '" text-anchor="middle" font-size="9" fill="#777">11:30/13:00</text>');
+  parts.push('<text x="' + (pad + cw) + '" y="' + (h - 10) + '" text-anchor="end" font-size="9" fill="#777">15:00</text>');
+  parts.push('<polygon fill="' + lineColor + '" fill-opacity="0.10" points="' + areaPts + '"/>');
+  parts.push('<polyline fill="none" stroke="' + lineColor + '" stroke-width="2" points="' + polyPts + '"/>');
+  parts.push('<circle cx="' + last.x.toFixed(1) + '" cy="' + last.y.toFixed(1) + '" r="3.5" fill="' + lineColor + '" stroke="#fff" stroke-width="1"/>');
+  parts.push('<line id="trendCrosshair" x1="0" y1="0" x2="0" y2="0" stroke="#888" stroke-width="1" stroke-dasharray="4,3" opacity="0"/>');
+  svg.innerHTML = parts.join('');
+
+  _trendModal.crosshair = document.getElementById('trendCrosshair');
+  var crosshair = _trendModal.crosshair;
+  var tooltip = _trendModal.tooltip;
+  svg.onmousemove = function(e) {
+    var rect = svg.getBoundingClientRect();
+    var scaleX = w / rect.width;
+    var mouseX = (e.clientX - rect.left) * scaleX;
+    var nearest = pts[0];
+    for (var k = 1; k < pts.length; k++) {
+      if (Math.abs(pts[k].x - mouseX) < Math.abs(nearest.x - mouseX)) nearest = pts[k];
+    }
+    var color = nearest.pct >= 0 ? '#ef5350' : '#66bb6a';
+    var navTxt = '';
+    if (nearest.nav !== undefined && nearest.nav !== null) {
+      navTxt = '<span style="color:#777;font-size:11px;margin-left:8px;">\u4f30\u7b97\u51c0\u503c ' + Number(nearest.nav).toFixed(4) + '</span>';
+    }
+    tooltip.innerHTML = '<span style="color:#aaa;">' + htmlEscape(nearest.t) + '</span> <span style="color:' + color + ';font-weight:600;">' + _trendPct(nearest.pct) + '</span>' + navTxt;
+    crosshair.setAttribute('x1', nearest.x);
+    crosshair.setAttribute('x2', nearest.x);
+    crosshair.setAttribute('y1', pad);
+    crosshair.setAttribute('y2', pad + ch);
+    crosshair.setAttribute('opacity', '0.6');
+  };
+  svg.onmouseleave = function() {
+    crosshair.setAttribute('opacity', '0');
+    tooltip.innerHTML = '\u79fb\u52a8\u9f20\u6807\u67e5\u770b';
+  };
+
+  var tip = document.getElementById('trendLoadTip');
+  if (tip) {
+    var cov = (typeof d.coverage === 'number') ? d.coverage.toFixed(1) : '--';
+    var txt = (d.date || '') + ' \u00b7 \u524d\u5341\u5927\u6301\u4ed3\u8986\u76d6\u7387 ' + cov + '% \u00b7 \u4f30\u7b97\u4ec5\u4f9b\u53c2\u8003';
+    if (d.actual_pct !== undefined && d.actual_pct !== null) {
+      txt += ' \u00b7 \u4eca\u65e5\u5b9e\u9645 ' + _trendPct(d.actual_pct);
+    }
+    if (d.warning) txt += ' \u00b7 ' + d.warning;
+    tip.textContent = txt;
+    tip.style.color = (d.coverage < 30 || d.stale) ? '#e0a030' : '#666';
+  }
+}
+function switchTrendRange(btn, months) {
+  _stopTrendTimer();
+  _trendModal.reqId = (_trendModal.reqId || 0) + 1;  // 切周期后忽略未完成的旧请求
+  _trendModal.loading = false;
+  _setTrendRangeActive(months);
+  var tip = document.getElementById('trendLoadTip');
+  if (months === 0) {
+    _loadIntraday(false);
+    return;
+  }
+  if (tip) { tip.textContent = '\u52a0\u8f7d\u4e2d\u2026'; tip.style.color = '#666'; }
   if (!_trendModal.code) { if (tip) tip.textContent = '\u7f3a\u5c11\u57fa\u91d1\u4ee3\u7801\uff0c\u65e0\u6cd5\u5207\u6362\u5468\u671f'; return; }
   // months=自然月窗口，累计与表格"近N月/年"阶段收益同口径（服务端按官方基准日切窗）
   fetch(API + '/api/fund-trend?code=' + encodeURIComponent(_trendModal.code) + '&months=' + months + '&_t=' + Date.now())
     .then(function(r){ return r.json(); })
     .then(function(d){
-      if (!d.ok) { if (tip) tip.textContent = '\u83b7\u53d6\u5931\u8d25\uff1a' + (d.error || ''); return; }
+      if (!d.ok) { if (tip) { tip.textContent = '\u83b7\u53d6\u5931\u8d25\uff1a' + (d.error || ''); tip.style.color = '#e0a030'; } return; }
       if (!d.d || !d.v || d.v.length < 2) { if (tip) tip.textContent = '\u6570\u636e\u4e0d\u8db3'; return; }
-      if (tip) tip.textContent = '\u8fd1 ' + d.period + ' \u4e2a\u4ea4\u6613\u65e5';
+      if (tip) { tip.textContent = '\u8fd1 ' + d.period + ' \u4e2a\u4ea4\u6613\u65e5'; tip.style.color = '#666'; }
       _renderTrend(d.d, d.v);
     })
-    .catch(function(){ if (tip) tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; });
+    .catch(function(){ if (tip) { tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; tip.style.color = '#e0a030'; } });
 }
 

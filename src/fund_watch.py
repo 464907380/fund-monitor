@@ -300,24 +300,19 @@ def _estimate_from_holdings(code: str) -> float | None:
         holds = _parse_holdings(code)
         if not holds:
             return None
-        # 收集所有持仓股票的 sina 代码，批量一次获取行情（支持港股 hk 前缀）
-        sina_codes = []
-        for h in holds:
-            sc = h.get("c", "")
-            if not sc:
-                continue
-            _mk = h.get("m", "sz")
-            prefix = "sh" if _mk == "sh" else ("hk" if _mk == "hk" else "sz")
-            sina_codes.append(f"{prefix}{sc}")
+        # 收集所有持仓股票的行情代码，批量一次获取行情（支持港股 hk 前缀）
+        def _quote_symbol(h: dict) -> str:
+            prefix = "hk" if h.get("m") == "hk" else ("sh" if h.get("m") == "sh" else "sz")
+            return f"{prefix}{h.get('c', '')}"
+
+        sina_codes = [_quote_symbol(h) for h in holds if h.get("c")]
         quotes = _fetch_stock_quotes_batch(sina_codes)
         total_w = 0.0
         weighted_chg = 0.0
         for h in holds:
             if not h.get("c") or not h.get("p"):
                 continue
-            sc = h["c"]
-            prefix = "sh" if h.get("m") == "sh" else "sz"
-            item = quotes.get(f"{prefix}{sc}")
+            item = quotes.get(_quote_symbol(h))
             if not item:
                 continue
             chg_pct = item[1]

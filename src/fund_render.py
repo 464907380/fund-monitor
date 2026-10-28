@@ -126,6 +126,11 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
                 _trend_html = f'<svg width="{_svg_w}" height="{_svg_h}" viewBox="0 0 {_svg_w} {_svg_h}" style="vertical-align:middle;margin-right:4px;cursor:pointer;" onclick="showTrendChart(this)" data-trend=\'{_trend_json}\' data-name=\'{_fname_html}\' data-code=\'{_fcode}\'><polyline fill="none" stroke="{_line_color}" stroke-width="1.2" points="{_poly_pts}"/><polygon fill="{_line_color}" fill-opacity="0.08" points="{_poly_pts} {_svg_w-1},{_svg_h-2} 1,{_svg_h-2}"/></svg>'
             except (ValueError, ZeroDivisionError):
                 pass
+        # 「分时」入口：不新增表格列，避免首屏批量请求；点开弹窗后再按需拉取
+        _intraday_link = (f'<span onclick="showFundIntraday(\'{_fcode}\',\'{_fname_js}\')" '
+                          f'style="font-size:10px;color:#42a5f5;cursor:pointer;margin-left:3px;'
+                          f'border-bottom:1px dotted #42a5f5;" '
+                          f'title="查看今日持仓估算分时">分时</span>')
         # 超跌反弹提醒图标（仅超跌基金显示：🟠 跌超8% / 🔴 跌超15%）
         _rev = reversal_signal_from_trend(r.get("_trend"))
         _rev_badge = ""
@@ -136,7 +141,7 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
             _m60 = _rev["mom60"]
             _rev_badge = f' <span style="cursor:help;font-size:13px;" title="近60日跌{_m60}% · 超跌观察状态；仅作历史形态参考，不代表未来收益">🟠</span>'
         parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;white-space:nowrap;color:#ccc;"><span onclick="showHoldings(\'' + _fcode + '\',\'' + _fname_js + '\')" style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.15);" title="点击查看持仓">' + _fname_html + '</span>' + _rev_badge + _fmgr_html + _warn + '</td>')
-        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + '</td>')
+        parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + _intraday_link + '</td>')
         _v = r.get("_day", "")
         _src = r.get("_td_src", "")
         _src_badge = ""
