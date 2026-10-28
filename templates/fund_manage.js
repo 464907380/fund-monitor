@@ -2593,11 +2593,12 @@ function showHoldings(code, name) {
         if (h.fgl_date) {
           var fglM = parseInt(h.fgl_date.substring(5, 7), 10);
           var fglY = parseInt(h.fgl_date.substring(0, 4), 10);
-          if (fglM <= 3) { fglQuarter = 'Q1'; dotColor = '#4dd0e1'; }
-          else if (fglM <= 6) { fglQuarter = 'Q2'; dotColor = '#66bb6a'; }
-          else if (fglM <= 9) { fglQuarter = 'Q3'; dotColor = '#ffa726'; }
-          else { fglQuarter = 'Q4'; dotColor = '#ab47bc'; }
-          dotTitle = fglY + fglQuarter + ' 财报';
+          if (fglM <= 3) dotColor = '#4dd0e1';
+          else if (fglM <= 6) dotColor = '#66bb6a';
+          else if (fglM <= 9) dotColor = '#ffa726';
+          else dotColor = '#ab47bc';
+          fglQuarter = _quarterName(h.fgl_date);
+          dotTitle = fglY + '年' + fglQuarter;
         }
         // 个股状态徽章（仅显示图标，点击弹出综合评估）
         var stateEmoji = {'healthy':'\uD83D\uDFE2','overbought':'\uD83D\uDD34','oversold':'\uD83D\uDFE0',
@@ -3338,7 +3339,7 @@ function showHldScoreDetail(stockName, stockCode, tdEl) {
     + '<div style="font-size:13px;font-weight:600;color:#e0e0e0;margin-bottom:6px;">📊 ' + htmlEscape(stockName) + ' <span style="color:#666;font-size:11px;">' + stockCode + '</span> 评分明细</div>'
     + '<div style="font-size:11px;color:#666;margin-bottom:4px;">总分: <span style="font-weight:600;color:' + (h.hld_score >= 80 ? '#66bb6a' : h.hld_score >= 60 ? '#42a5f5' : h.hld_score >= 40 ? '#ffa726' : '#ef5350') + ';">' + h.hld_score + '</span></div>'
     + '<div style="font-size:10px;color:#555;margin-bottom:6px;border-bottom:1px solid #333;padding-bottom:6px;">'
-    + '📅 <span style="color:#4dd0e1;">●</span>Q1 <span style="color:#66bb6a;">●</span>Q2 <span style="color:#ffa726;">●</span>Q3 <span style="color:#ab47bc;">●</span>Q4'
+    + '📅 <span style="color:#4dd0e1;">●</span>一季报 <span style="color:#66bb6a;">●</span>半年报 <span style="color:#ffa726;">●</span>三季报 <span style="color:#ab47bc;">●</span>年报'
     + ' — 财报数据按季度着色，点击股票名前的 Q 标签可查看财报详细分析。仅供参考。'
     + '</div>'
     + '<table style="width:100%;border-collapse:collapse;font-size:11px;">'
@@ -3369,12 +3370,12 @@ function showHldScoreDetail(stockName, stockCode, tdEl) {
       var _fglM = parseInt(h.fgl_date.substring(5, 7), 10);
       var _fglY = parseInt(h.fgl_date.substring(0, 4), 10);
       var _q;
-      if (_fglM <= 3) { _q = 'Q1'; srcColor = '#4dd0e1'; }
-      else if (_fglM <= 6) { _q = 'Q2'; srcColor = '#66bb6a'; }
-      else if (_fglM <= 9) { _q = 'Q3'; srcColor = '#ffa726'; }
-      else { _q = 'Q4'; srcColor = '#ab47bc'; }
+      if (_fglM <= 3) { _q = '一季报'; srcColor = '#4dd0e1'; }
+      else if (_fglM <= 6) { _q = '半年报'; srcColor = '#66bb6a'; }
+      else if (_fglM <= 9) { _q = '三季报'; srcColor = '#ffa726'; }
+      else { _q = '年报'; srcColor = '#ab47bc'; }
       srcLabel = _q;
-      srcTip = _fglY + _q + ' 财报';
+      srcTip = _fglY + '年' + _q;
     } else if (src) {
       srcColor = _HLD_SRC_COLORS[src] || '#888';
       srcLabel = src;
@@ -3405,6 +3406,14 @@ function showHldScoreDetail(stockName, stockCode, tdEl) {
   el.innerHTML = html;
 }
 
+function _quarterName(dateStr) {
+  var m = parseInt(String(dateStr || '').substring(5, 7), 10);
+  if (!isFinite(m)) return '财报';
+  if (m <= 3) return '一季报';
+  if (m <= 6) return '半年报';
+  if (m <= 9) return '三季报';
+  return '年报';
+}
 function _frColor(score) {
   return score >= 80 ? '#66bb6a' : score >= 65 ? '#42a5f5' : score >= 50 ? '#ffa726' : '#ef5350';
 }
@@ -3458,7 +3467,7 @@ function showFinReport(fullCode) {
     + '<span onclick="closeFinReport()" style="cursor:pointer;color:#555;font-size:20px;line-height:1;">&times;</span></div>'
     + '<div id="finReportContent" style="flex:1;overflow-y:auto;padding:14px 20px 8px;color:#ccc;font-size:12px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,0.08) transparent;">'
     + '<div style="text-align:center;padding:30px;color:#888;">⏳ 正在解析财报...</div></div>'
-    + '<div style="flex-shrink:0;padding:8px 20px 12px;font-size:10px;color:#555;text-align:center;border-top:1px solid rgba(255,255,255,0.04);">数据来源：新浪财经 F10 · 基于公开财报自动分析，不构成投资建议</div>'
+    + '<div style="flex-shrink:0;padding:8px 20px 12px;font-size:10px;color:#555;text-align:center;border-top:1px solid rgba(255,255,255,0.04);">数据来源：新浪财经公开财报 · 自动分析仅供参考，不构成投资建议</div>'
     + '</div>';
 
   var reqId = (window._frReqId || 0) + 1;
@@ -3486,22 +3495,23 @@ function showFinReport(fullCode) {
         + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;">' + htmlEscape(reportLabel) + ' 财报</span>'
         + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;">现价 ' + _frVal(d.quote && d.quote.price, '') + '</span>'
         + '<span style="font-size:10px;color:' + ((d.quote && d.quote.change_pct > 0) ? '#ef5350' : (d.quote && d.quote.change_pct < 0 ? '#66bb6a' : '#888')) + ';border:1px solid #444;border-radius:3px;padding:1px 5px;">' + (d.quote && d.quote.change_pct > 0 ? '+' : '') + _frVal(d.quote && d.quote.change_pct, '%') + '</span>'
-        + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;">PE ' + _frVal(d.quote && d.quote.pe, '') + '</span>'
-        + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;">PB ' + _frVal(d.quote && d.quote.pb, '') + '</span>'
+        + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;" title="按现在的利润水平，股价大约多少年能回本">大约几年回本 ' + _frVal(d.quote && d.quote.pe, '年') + '</span>'
+        + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;" title="股价是公司每股净资产的几倍，倍数越高通常越贵">股价相对净资产 ' + _frVal(d.quote && d.quote.pb, '倍') + '</span>'
         + '<span style="font-size:10px;color:#888;border:1px solid #444;border-radius:3px;padding:1px 5px;">市值 ' + _frVal(d.quote && d.quote.market_cap, '亿') + '</span>'
         + '</div>'
+        + '<div style="color:#8ab4f8;font-size:10px;margin-bottom:2px;">一句话看懂</div>'
         + '<div style="color:#ddd;line-height:1.65;">' + htmlEscape(d.summary || '') + '</div>'
         + (d.company && d.company.main_business ? '<div style="color:#777;font-size:11px;margin-top:5px;line-height:1.5;">主营：' + htmlEscape(d.company.main_business) + '</div>' : '')
         + '</div></div>');
 
       // ── 六维评分条 ──
-      h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:4px 0 6px;">📊 财务维度评分</div>');
+      h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:4px 0 6px;">📊 六个方面评分</div>');
       (d.dimensions || []).forEach(function(dim){
         var c = _frColor(dim.score);
         h.push('<div style="margin-bottom:8px;">'
           + '<div style="display:flex;justify-content:space-between;margin-bottom:2px;">'
           + '<span style="color:#ccc;">' + dim.icon + ' ' + htmlEscape(dim.name)
-          + ' <span style="color:#555;font-size:10px;">权重 ' + dim.weight + '%</span></span>'
+          + ' <span style="color:#555;font-size:10px;">重要程度 ' + dim.weight + '%</span></span>'
           + '<span style="color:' + c + ';font-family:Consolas;font-weight:600;">' + Number(dim.score).toFixed(1) + '</span></div>'
           + '<div style="height:5px;background:rgba(255,255,255,0.06);border-radius:3px;overflow:hidden;">'
           + '<div style="height:100%;width:' + Math.max(0, Math.min(100, dim.score)) + '%;background:' + c + ';border-radius:3px;"></div></div>'
@@ -3515,7 +3525,7 @@ function showFinReport(fullCode) {
 
       // ── 多期趋势表 ──
       if (d.periods && d.periods.length && d.trend && d.trend.length) {
-        h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:10px 0 5px;">📅 多期财务趋势 <span style="color:#555;font-weight:400;">（最近 ' + d.periods.length + ' 期，最新在前；利润/现金流为年初至今累计口径）</span></div>');
+        h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:10px 0 5px;">📅 最近几期变化 <span style="color:#555;font-weight:400;">（最近 ' + d.periods.length + ' 期，最新在前；一季报/半年报/三季报是“年初到现在”的累计数，不是单季）</span></div>');
         h.push('<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap;">'
           + '<thead><tr style="background:#252535;"><th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #444;">指标</th>'
           + (d.period_labels || []).map(function(p){ return '<th style="padding:4px 8px;text-align:right;color:#888;border-bottom:1px solid #444;">' + htmlEscape(p) + '</th>'; }).join('')
@@ -3535,14 +3545,24 @@ function showFinReport(fullCode) {
 
       // ── 风险提示 ──
       if (d.risks && d.risks.length) {
-        h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:12px 0 4px;">⚠️ 需要关注</div>');
+        h.push('<div style="font-size:11px;color:#888;font-weight:600;margin:12px 0 4px;">⚠️ 需要留意的地方</div>');
         d.risks.forEach(function(r){
           h.push('<div style="padding:3px 0;color:#e0b060;font-size:11px;line-height:1.5;">• ' + htmlEscape(r) + '</div>');
         });
       }
+      if (d.glossary && d.glossary.length) {
+        h.push('<details style="margin-top:12px;border-top:1px solid rgba(255,255,255,0.05);padding-top:6px;">'
+          + '<summary style="cursor:pointer;color:#888;font-size:11px;font-weight:600;">📖 名词说明（点开）</summary>');
+        d.glossary.forEach(function(g){
+          h.push('<div style="padding:3px 0;font-size:11px;line-height:1.5;">'
+            + '<span style="color:#bbb;">' + htmlEscape(g.term || '') + '</span>：'
+            + '<span style="color:#888;">' + htmlEscape(g.desc || '') + '</span></div>');
+        });
+        h.push('</details>');
+      }
       if (d.company && (d.company.listing_date || d.company.industry)) {
         h.push('<div style="margin-top:10px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.05);color:#666;font-size:10px;">'
-          + '上市：' + htmlEscape(d.company.listing_date || '-') + ' · 机构类型：' + htmlEscape(d.company.industry || '-')
+          + '上市：' + htmlEscape(d.company.listing_date || '-') + ' · 公司类型：' + htmlEscape(d.company.industry || '-')
           + '</div>');
       }
       content.innerHTML = h.join('');

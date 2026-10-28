@@ -49,6 +49,32 @@ _CORP_FIELDS = (
     ("industry", "机构类型"),
 )
 
+# 给非金融读者看的“人话”名词解释
+GLOSSARY = [
+    {"term": "自有资本赚钱效率",
+     "desc": "公司用股东投入的每 100 元，在一个报告期内赚回多少利润；越高说明赚钱能力越强。"},
+    {"term": "每 100 元收入净赚",
+     "desc": "每 100 元营业收入，扣掉成本、费用和税之后，最终剩下多少元利润。"},
+    {"term": "收入 / 利润比去年",
+     "desc": "最新一期累计收入或利润，和去年同一时期相比增长或下降了多少。"},
+    {"term": "借来的钱占资产",
+     "desc": "公司每 100 元资产里，有多少是借来的；比例越高，还债压力通常越大。"},
+    {"term": "短期还债倍数",
+     "desc": "手头能快速变现的资产，是短期要还债务的几倍；大于 1 说明够还。"},
+    {"term": "利润收到现金",
+     "desc": "账面上每赚 1 元利润，实际收到了多少元现金；大于 1 说明利润有现金支撑。"},
+    {"term": "大约几年回本",
+     "desc": "按现在的利润水平，股价大约多少年能回本；数字越大，通常说明价格越贵。"},
+    {"term": "股价相对净资产",
+     "desc": "股价是公司每股净资产的几倍；倍数越高，通常说明价格越贵。"},
+    {"term": "价格和增速比较",
+     "desc": "把价格和利润增速放在一起看；小于 1 通常不算贵，越高越依赖高增长。"},
+    {"term": "资产周转次数",
+     "desc": "公司全部资产在报告期内转了几圈；越高说明资产利用得越充分。"},
+    {"term": "年初至今累计",
+     "desc": "一季报、半年报、三季报的数据是“年初到报告期末”的累计数，不是单个季度。"},
+]
+
 
 def _clean_cell(raw: str) -> str:
     text = re.sub(r"<[^>]+>", "", raw or "")
@@ -188,16 +214,23 @@ def _num(value: float | None, digits: int = 2) -> str:
     return "-" if value is None else f"{value:.{digits}f}"
 
 
-def _yi(value: float | None) -> str:
-    return "-" if value is None else f"{value / 1e8:.2f}亿"
+def _yuan(value: float | None, digits: int = 2) -> str:
+    return "-" if value is None else f"{value:.{digits}f}元"
 
 
 def _quarter_label(period: str) -> str:
+    """把报告期转成人话：2026年半年报、2026年三季报、2025年报。"""
     try:
         year, month = int(period[:4]), int(period[5:7])
-        return f"{year}Q{(month - 1) // 3 + 1}"
     except (TypeError, ValueError):
         return period
+    if month <= 3:
+        return f"{year}年一季报"
+    if month <= 6:
+        return f"{year}年半年报"
+    if month <= 9:
+        return f"{year}年三季报"
+    return f"{year}年报"
 
 
 def _comment(score: float, good: str, normal: str, weak: str) -> str:
@@ -291,62 +324,73 @@ def analyze_financials(periods: list[str], series: dict[str, list[float | None]]
     valuation_score = _weighted([(pe_score, 0.40), (peg_score, 0.35), (pb_score, 0.25)])
 
     dimensions: list[dict] = [
-        {"key": "profit", "name": "盈利能力", "icon": "💰", "weight": 25,
+        {"key": "profit", "name": "赚钱能力", "icon": "💰", "weight": 25,
          "score": round(profit_score, 1),
-         "text": (f"最新报告期 ROE {_pct(roe)}、销售净利率 {_pct(net_margin)}、"
-                  f"主营业务利润率 {_pct(main_margin)}。"
-                  + _comment(profit_score, "盈利能力优秀，利润率处于较高水平。",
-                             "盈利能力良好，核心业务有稳定利润贡献。",
-                             "盈利能力偏弱，利润率或资本回报水平偏低。")),
-         "metrics": [["ROE", _pct(roe)], ["销售净利率", _pct(net_margin)],
-                     ["主营业务利润率", _pct(main_margin)]]},
-        {"key": "growth", "name": "成长能力", "icon": "📈", "weight": 25,
+         "text": (f"最新一期（{_quarter_label(periods[0])}）：公司用自有资本赚钱的效率 {_pct(roe)}；"
+                  f"每 100 元营业收入，扣掉成本费用后净赚 {_yuan(net_margin)}；"
+                  f"主营业务每 100 元收入赚 {_yuan(main_margin)}。"
+                  + _comment(profit_score, "赚钱能力较强，利润率处于较高水平。",
+                             "赚钱能力良好，主业有稳定利润。",
+                             "赚钱能力偏弱，收入和利润的转化效率不高。")),
+         "metrics": [["自有资本赚钱效率", _pct(roe)],
+                     ["每100元收入净赚", _yuan(net_margin)],
+                     ["主营每100元收入赚", _yuan(main_margin)]]},
+        {"key": "growth", "name": "成长速度", "icon": "📈", "weight": 25,
          "score": round(growth_score, 1),
-         "text": (f"营收同比 {_pct(rev_growth, signed=True)}，净利润同比 {_pct(profit_growth, signed=True)}。"
-                  + (("营收与净利润双增，增长质量较好。" if rev_growth is not None and profit_growth is not None
+         "text": (f"收入比去年同期 {_pct(rev_growth, signed=True)}，利润比去年同期 {_pct(profit_growth, signed=True)}。"
+                  + (("收入和利润都在增长，成长质量较好。" if rev_growth is not None and profit_growth is not None
                       and rev_growth > 0 and profit_growth > 0 else
-                      "增收不增利，需关注成本、费用或减值对利润的侵蚀。" if rev_growth is not None
+                      "收入在增长，但利润反而下降，成本或费用吃掉了新增收入，需留意。" if rev_growth is not None
                       and profit_growth is not None and rev_growth > 0 > profit_growth else
-                      "营收与净利润双降，经营承压。" if rev_growth is not None and profit_growth is not None
+                      "收入和利润都在下降，经营压力较大。" if rev_growth is not None and profit_growth is not None
                       and rev_growth < 0 and profit_growth < 0 else
-                      "增速数据有限，需结合后续报告继续观察。"))),
-         "metrics": [["营收同比", _pct(rev_growth, signed=True)],
-                     ["净利润同比", _pct(profit_growth, signed=True)]]},
-        {"key": "solvency", "name": "偿债能力", "icon": "🛡️", "weight": 15,
+                      "收入和利润的变化不一致，需结合后续财报继续观察。"))),
+         "metrics": [["收入比去年", _pct(rev_growth, signed=True)],
+                     ["利润比去年", _pct(profit_growth, signed=True)]]},
+        {"key": "solvency", "name": "还债能力", "icon": "🛡️", "weight": 15,
          "score": round(solvency_score, 1),
-         "text": (f"资产负债率 {_pct(debt)}，流动比率 {_num(current)}，速动比率 {_num(quick)}。"
-                  + _comment(solvency_score, "财务结构稳健，短期偿债压力较小。",
-                             "偿债指标处于可接受区间。",
-                             "杠杆或短期流动性偏紧，需关注偿债压力。")),
-         "metrics": [["资产负债率", _pct(debt)], ["流动比率", _num(current)],
-                     ["速动比率", _num(quick)]]},
-        {"key": "cash", "name": "现金流质量", "icon": "💵", "weight": 15,
+         "text": (f"借来的钱占全部资产 {_pct(debt)}；手头能快速变现的资产是短期债务的 {_num(current)} 倍，"
+                  f"扣除存货后是 {_num(quick)} 倍。"
+                  + _comment(solvency_score, "还债压力较小，财务结构比较稳。",
+                             "还债能力处于正常范围。",
+                             "借的钱偏多，或手头流动资金偏紧，需留意还债压力。")),
+         "metrics": [["借来的钱占资产", _pct(debt)],
+                     ["短期还债倍数", _num(current) + "倍"],
+                     ["扣除存货后", _num(quick) + "倍"]]},
+        {"key": "cash", "name": "现金含量", "icon": "💵", "weight": 15,
          "score": round(cash_score, 1),
-         "text": (f"经营现金流/净利润 {_num(cash_to_profit, 2)} 倍，每股经营现金流 {_num(cfps, 2)} 元。"
-                  + _comment(cash_score, "利润有较好的经营现金流支撑，现金含量高。",
-                             "现金流对利润的覆盖一般，需持续观察。",
-                             "经营现金流对利润覆盖不足，利润质量需警惕。")),
-         "metrics": [["现金流/净利润", _num(cash_to_profit, 2) + "倍"],
-                     ["每股经营现金流", _num(cfps, 2) + "元"]]},
-        {"key": "efficiency", "name": "营运效率", "icon": "⚙️", "weight": 10,
+         "text": (f"账面上每赚 1 元利润，实际收到现金 {_num(cash_to_profit, 2)} 元；"
+                  f"每股经营现金 {_num(cfps, 2)} 元。"
+                  + _comment(cash_score, "利润的现金含量高，赚到的是真金白银。",
+                             "利润的现金含量一般，需持续观察。",
+                             "利润里实际收到的现金偏少，利润质量需留意。")),
+         "metrics": [["利润收到现金", _num(cash_to_profit, 2) + "倍"],
+                     ["每股收到现金", _num(cfps, 2) + "元"]]},
+        {"key": "efficiency", "name": "经营效率", "icon": "⚙️", "weight": 10,
          "score": round(efficiency_score, 1),
-         "text": (f"总资产周转率 {_num(latest['asset_turnover'], 2)} 次（累计口径），"
-                  f"存货周转天数 {_num(latest['inventory_days'], 1)} 天，"
-                  f"应收账款周转天数 {_num(latest['receivable_days'], 1)} 天。"),
-         "metrics": [["总资产周转率", _num(latest["asset_turnover"], 2) + "次"],
-                     ["存货周转天数", _num(latest["inventory_days"], 1) + "天"],
-                     ["应收周转天数", _num(latest["receivable_days"], 1) + "天"]]},
-        {"key": "valuation", "name": "估值水平", "icon": "⚖️", "weight": 10,
+         "text": (f"公司全部资产在报告期内周转 {_num(latest['asset_turnover'], 2)} 次"
+                  f"（年初至今累计），存货平均 {_num(latest['inventory_days'], 1)} 天卖出，"
+                  f"货款平均 {_num(latest['receivable_days'], 1)} 天收回。"
+                  + _comment(efficiency_score, "资产利用效率较高。",
+                             "资产利用效率一般。",
+                             "资产利用效率偏低，存货或货款占用时间较长。")),
+         "metrics": [["资产周转次数", _num(latest["asset_turnover"], 2) + "次"],
+                     ["存货卖出天数", _num(latest["inventory_days"], 1) + "天"],
+                     ["货款收回天数", _num(latest["receivable_days"], 1) + "天"]]},
+        {"key": "valuation", "name": "价格贵不贵", "icon": "⚖️", "weight": 10,
          "score": round(valuation_score, 1),
-         "text": (f"PE {_num(pe)}，PB {_num(pb)}，PEG {_num(peg)}。"
-                  + ("PE 为负或缺失（可能亏损），PEG 不适用；估值判断以 PB 为主。"
+         "text": (f"按现在的利润水平，大约 {_num(pe)} 年回本；"
+                  f"股价是每股净资产的 {_num(pb)} 倍。"
+                  + ("公司当前利润为负或缺少数据，无法计算回本年限；主要看股价相对净资产贵不贵。"
                      if pe is None or pe <= 0 else
-                     "净利润负增长，PEG 不适用，需结合行业与资产质量判断。"
+                     "利润在下降，价格和增速的匹配关系暂不适用，需结合行业判断。"
                      if peg is None else
-                     _comment(valuation_score, "估值相对盈利增速不贵，安全边际较好。",
-                              "估值处于合理区间，需结合行业对比。",
-                              "估值偏高，需警惕业绩不达预期时的回撤风险。"))),
-         "metrics": [["PE", _num(pe)], ["PB", _num(pb)], ["PEG", _num(peg)]]},
+                     _comment(valuation_score, "价格相对利润增速不算贵。",
+                              "价格处于合理范围。",
+                              "价格偏贵，需警惕业绩不达预期时的下跌风险。"))),
+         "metrics": [["大约几年回本", (_num(pe) + "年") if pe is not None and pe > 0 else "-"],
+                     ["股价相对净资产", (_num(pb) + "倍") if pb is not None else "-"],
+                     ["价格和增速比较", _num(peg)]]},
     ]
 
     overall = sum(dim["score"] * dim["weight"] for dim in dimensions) / 100
@@ -354,44 +398,46 @@ def analyze_financials(periods: list[str], series: dict[str, list[float | None]]
     strongest = max(dimensions, key=lambda d: d["score"])
     weakest = min(dimensions, key=lambda d: d["score"])
     summary = (f"综合评分 {overall:.1f} 分（{grade}）。"
-               f"{strongest['name']}表现最好（{strongest['score']:.0f} 分），"
+               f"六个方面里，{strongest['name']}表现最好（{strongest['score']:.0f} 分），"
                f"{weakest['name']}相对偏弱（{weakest['score']:.0f} 分）。"
-               f"最新报告期 ROE {_pct(roe)}，营收同比 {_pct(rev_growth, signed=True)}，"
-               f"净利润同比 {_pct(profit_growth, signed=True)}，资产负债率 {_pct(debt)}。")
+               f"最新一期（{_quarter_label(periods[0])}）：自有资本赚钱效率 {_pct(roe)}，"
+               f"收入比去年同期 {_pct(rev_growth, signed=True)}，"
+               f"利润比去年同期 {_pct(profit_growth, signed=True)}，"
+               f"借来的钱占资产 {_pct(debt)}。")
 
     risks: list[str] = []
     if net_margin is not None and net_margin < 0:
-        risks.append("销售净利率为负，公司处于亏损状态")
+        risks.append("公司当前处于亏损状态，每 100 元收入没有净赚到钱")
     if roe is not None and roe < 5:
-        risks.append("ROE 偏低，股东资本回报能力较弱")
+        risks.append("用自有资本赚钱的效率偏低，股东投入的回报不强")
     if rev_growth is not None and profit_growth is not None:
         if rev_growth < 0 and profit_growth < 0:
-            risks.append("营收与净利润双降，经营下行压力较大")
+            risks.append("收入和利润都在下降，经营压力较大")
         elif rev_growth > 0 > profit_growth:
-            risks.append("增收不增利，利润端承压")
+            risks.append("收入增长但利润下降，赚的钱反而变少")
     if debt is not None and debt > 70:
-        risks.append("资产负债率偏高，关注偿债与融资压力")
+        risks.append("借来的钱占资产比例偏高，还债和融资压力需关注")
     if current is not None and current < 1:
-        risks.append("流动比率低于 1，短期偿债能力偏紧")
+        risks.append("手头能快速变现的资产不够覆盖短期债务")
     if cash_ratio is not None and cash_ratio < 50:
-        risks.append("现金比率偏低，流动性缓冲有限")
+        risks.append("现金储备偏低，遇到突发支出时缓冲有限")
     if cash_to_profit is not None and cash_to_profit < 0.5:
-        risks.append("经营现金流对净利润覆盖不足，利润质量需观察")
+        risks.append("账面利润里实际收到的现金偏少，利润质量需观察")
     if pe is not None and pe > 60:
-        risks.append("PE 偏高，估值对业绩增长要求较高")
+        risks.append("按当前利润算，回本时间偏长，价格偏贵")
     if peg is not None and peg > 2:
-        risks.append("PEG 高于 2，估值相对增速偏贵")
+        risks.append("价格相对利润增速偏贵，未来需要更高增长来支撑")
     if latest["inventory_days"] is not None and latest["inventory_days"] > 365:
-        risks.append("存货周转天数超过一年，关注库存积压")
+        risks.append("存货平均超过一年才卖出，需关注库存积压")
     if not risks:
-        risks.append("暂未发现明显财务风险信号，仍需结合行业景气度和经营情况判断")
+        risks.append("暂未发现明显财务风险信号，仍需结合行业和经营情况判断")
 
     # ── 趋势表（最新报告期在前）──
     trend_specs = [
-        ("roe", "ROE", "%"), ("net_margin", "销售净利率", "%"),
-        ("rev_growth", "营收同比", "%"), ("profit_growth", "净利润同比", "%"),
-        ("debt_ratio", "资产负债率", "%"), ("cash_to_profit", "现金流/净利润", "倍"),
-        ("eps", "每股收益", "元"), ("revenue", "营业收入(估)", "亿"),
+        ("roe", "自有资本赚钱效率", "%"), ("net_margin", "每100元收入净赚", "元/100元"),
+        ("rev_growth", "收入比去年", "%"), ("profit_growth", "利润比去年", "%"),
+        ("debt_ratio", "借来的钱占资产", "%"), ("cash_to_profit", "利润收到现金", "倍"),
+        ("eps", "每股赚的钱", "元"), ("revenue", "营业收入", "亿"),
     ]
     trend = []
     for key, name, unit in trend_specs:
@@ -410,6 +456,7 @@ def analyze_financials(periods: list[str], series: dict[str, list[float | None]]
         "dimensions": dimensions,
         "trend": trend,
         "risks": risks[:5],
+        "glossary": GLOSSARY,
         "peg": round(peg, 2) if peg is not None else None,
     }
 
@@ -457,5 +504,6 @@ def build_fin_report(code: str, market: str, fgl_html: str,
         "dimensions": analysis["dimensions"],
         "trend": analysis["trend"],
         "risks": analysis["risks"],
+        "glossary": analysis["glossary"],
         "source": "sina_fgl",
     }

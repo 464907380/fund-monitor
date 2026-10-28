@@ -1,4 +1,5 @@
 """个股财报分析（FGL 解析 + 评分）测试。"""
+import json
 import unittest
 
 from src import stock_fin_report as report
@@ -81,6 +82,12 @@ class TestAnalyze(unittest.TestCase):
         self.assertGreater(result["score"], 0)
         self.assertIn(result["grade"], ("优秀", "良好", "一般", "偏弱"))
         self.assertTrue(result["risks"])
+        self.assertEqual(result["period_labels"][0], "2026年三季报")
+        self.assertTrue(result["glossary"])
+        # 面向非金融读者：展示内容里不能出现英文缩写
+        text = json.dumps(result, ensure_ascii=False)
+        for token in ("ROE", "PE", "PB", "PEG", "EPS", "Q1", "Q2", "Q3", "Q4", "FGL"):
+            self.assertNotIn(token, text)
 
     def test_growth_and_profit_scores(self) -> None:
         analysis = report.analyze_financials(self.periods, self.series, self.quote)
