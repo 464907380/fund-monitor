@@ -639,6 +639,25 @@ def _build_intraday(code: str, target_date: str | None = None) -> dict:
     _append_live_point(points, supported, series, prev_close, target)
 
     base_nav, base_date, actual_pct = _base_nav(code, target)
+
+    # 末点必须和自选表「涨跌」列同源：
+    # - 官方净值已公布 → 用 actual_pct（表里会显示“净值”）
+    # - 未公布 → 用当前持仓估算值（尤其港股收盘后仍会变，15:00 的旧末点会对不上表）
+    _final_pct = actual_pct
+    if _final_pct is None and _now().hour >= 15:
+        try:
+            # 收盘后和自选表完全同一个取值函数，避免两边各自估算出现 0.0x 的差异；
+            # 盘中分时末点由 _append_live_point 实时生成，不需要再覆盖。
+            from fund_watch import _parse_real_time
+            _td_now, _td_src = _parse_real_time(code)
+            if _td_now is not None:
+                _final_pct = round(float(_td_now), 3)
+        except Exception:
+            pass
+    if _final_pct is not None and points:
+        points[-1]["pct"] = round(float(_final_pct), 3)
+        points[-1]["is_close"] = True
+
     if base_nav:
         for point in points:
             point["nav"] = round(base_nav * (1 + point["pct"] / 100), 4)

@@ -78,7 +78,7 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
         parts.append(f'<th{_t} style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #333;white-space:nowrap;cursor:help;">{_html.escape(dn)}</th>')
     parts.append('</tr></thead><tbody>')
     for r in rows:
-        parts.append('<tr>')
+        parts.append(f'<tr data-fund-code="{_html.escape(str(r.get("code","")))}">')
         parts.append(f'<td style="padding:3px 6px;border-bottom:1px solid #333;font-family:Consolas;color:#888;white-space:nowrap;">{_html.escape(str(r.get("code","")))}</td>')
         _warn = _skipped_icon(r.get("_skipped_weight", 0))
         _warn_title = ""
@@ -154,7 +154,7 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
             _err_click = f'onclick="showEstError(\'{_fcode}\')"'
             _err_title = 'title="点击查看估算 vs 实际净值差异"'
             _err_cur = 'cursor:pointer;'
-        parts.append(f'<td {_err_click} {_err_title} style="padding:3px 6px;border-bottom:1px solid #333;text-align:right;font-family:Consolas;white-space:nowrap;{_err_cur}{_color_inline(_v)}">{_html.escape(str(_v))}{_src_badge}{_err_badge}</td>')
+        parts.append(f'<td data-role="day" {_err_click} {_err_title} style="padding:3px 6px;border-bottom:1px solid #333;text-align:right;font-family:Consolas;white-space:nowrap;{_err_cur}{_color_inline(_v)}">{_html.escape(str(_v))}{_src_badge}{_err_badge}</td>')
         # 评分（带明细弹窗）
         _v_detail = r.get("_score_detail", [])
         _detail_json = json.dumps(_v_detail, ensure_ascii=False) if _v_detail else "[]"

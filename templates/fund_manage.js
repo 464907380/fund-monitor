@@ -4306,6 +4306,17 @@ function _loadIntraday(silent) {
       if (tip) { tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; tip.style.color = '#e0a030'; }
     });
 }
+function _tableDayPct(code) {
+  // 分时末点直接跟随表格当前显示的涨跌，避免两边各自估算/缓存造成 0.0x~0.2% 的差异
+  try {
+    var row = document.querySelector('#fundFullTable tr[data-fund-code="' + code + '"]');
+    var cell = row && row.querySelector('td[data-role="day"]');
+    if (!cell) return null;
+    var m = (cell.textContent || '').match(/([+-]?\d+(?:\.\d+)?)%/);
+    return m ? parseFloat(m[1]) : null;
+  } catch (e) { return null; }
+}
+
 function _renderIntraday(d) {
   var svg = _trendModal.svg;
   if (!svg) return;
@@ -4320,6 +4331,11 @@ function _renderIntraday(d) {
     if (!isFinite(off)) off = 0;
     ptsData.push({ t: raw[i].t || '', off: off, pct: v, nav: raw[i].nav });
     vals.push(v);
+  }
+  var _tblPct = _tableDayPct(_trendModal.code);
+  if (_tblPct !== null && ptsData.length) {
+    ptsData[ptsData.length - 1].pct = _tblPct;
+    vals[vals.length - 1] = _tblPct;
   }
   var w = _trendModal.w, h = _trendModal.h, pad = _trendModal.pad;
   var cw = w - pad * 2, ch = h - pad * 2;
