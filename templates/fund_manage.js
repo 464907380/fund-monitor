@@ -384,6 +384,12 @@ var _autoRefreshInFlight = false;
 var _autoRefreshLastAt = 0;
 var _autoRefreshLastOk = null;
 var _autoRefreshStatusTimer = null;
+var _closeRefreshPending = false;      // 15:00 收盘补抓进行中
+var _closeRefreshDone = false;
+var _eveningRefreshTimer = null;       // 晚上净值公布后的定时更新
+var _eveningRefreshPending = false;
+var _eveningDone = false;
+var _lastFundTableHtml = '';
 
 /** 当前 A 股时段：open / lunch / closed。节假日由 _isTradingTime 兜底。 */
 function _marketSessionNow() {
@@ -456,6 +462,14 @@ function _autoRefreshTick() {
   if (!_autoRefreshEnabled) return;
   var session = _marketSessionNow();
   if (session === 'closed') {
+    if (_closeRefreshPending) return;
+    if (!_closeRefreshDone) {
+      // 15:00 先补抓一次收盘数据，抓完再停自动刷新并安排晚上净值更新
+      _closeRefreshDone = true;
+      _closeRefreshPending = true;
+      _doAutoRefresh(true);
+      return;
+    }
     _stopAutoRefresh(true);
     return;
   }
@@ -482,12 +496,52 @@ function _stopAutoRefresh(closed) {
   if (_autoRefreshStatusTimer) { clearTimeout(_autoRefreshStatusTimer); _autoRefreshStatusTimer = null; }
   _refreshAutoBtnUI();
   if (closed) {
-    _setAutoStatus('已收盘，自动刷新停止', '#888');
-    _clearAutoStatusLater(5000);
+    _scheduleEveningNavRefresh();
   } else {
+    if (_eveningRefreshTimer) { clearTimeout(_eveningRefreshTimer); _eveningRefreshTimer = null; }
     _setAutoStatus('');
   }
   _savePref('fundAutoRefresh', '0');
+}
+
+/** 晚上官方净值陆续公布：收盘后按 20:05 / 20:45 / 21:25 / 22:05 尝试刷新 */
+function _scheduleEveningNavRefresh() {
+  if (_eveningDone) return;
+  if (_eveningRefreshTimer) { clearTimeout(_eveningRefreshTimer); _eveningRefreshTimer = null; }
+  var now = new Date();
+  var mins = now.getHours() * 60 + now.getMinutes();
+  var candidates = [20 * 60 + 5, 20 * 60 + 45, 21 * 60 + 25, 22 * 60 + 5];
+  var next = null;
+  for (var i = 0; i < candidates.length; i++) {
+    if (candidates[i] > mins) { next = candidates[i]; break; }
+  }
+  if (next === null) {
+    _eveningDone = true;
+    _setAutoStatus('今日净值暂未更新，可点「立即刷新」重试', '#e0a030');
+    _clearAutoStatusLater(10000);
+    return;
+  }
+  var target = new Date(now);
+  target.setHours(Math.floor(next / 60), next % 60, 0, 0);
+  var delay = target.getTime() - now.getTime();
+  if (delay < 1000) delay = 1000;
+  _eveningRefreshTimer = setTimeout(function() {
+    _eveningRefreshTimer = null;
+    if (_autoRefreshInFlight) {
+      // 用户刚好在手动刷新，等这次结束后再排下一次
+      _eveningRefreshPending = false;
+      _scheduleEveningNavRefresh();
+      return;
+    }
+    _eveningRefreshPending = true;
+    _doAutoRefresh(true);
+  }, delay);
+  _setAutoStatus('已收盘 · ' + _fmtClock(target.getTime()).slice(0, 5) + ' 尝试更新净值', '#888');
+}
+
+function _tableHasOfficialNav(html) {
+  // 表格里“净值”徽章=官方净值；“估算”徽章=持仓估算；全都没有估算才认为净值已公布
+  return !!html && html.indexOf('>净值</span>') >= 0 && html.indexOf('>估算</span>') < 0;
 }
 
 function toggleAutoRefresh() {
@@ -503,6 +557,10 @@ function toggleAutoRefresh() {
   _autoRefreshEnabled = true;
   _autoRefreshLastAt = 0;
   _autoRefreshLastOk = null;
+  _closeRefreshDone = false;
+  _closeRefreshPending = false;
+  _eveningDone = false;
+  if (_eveningRefreshTimer) { clearTimeout(_eveningRefreshTimer); _eveningRefreshTimer = null; }
   _refreshAutoBtnUI();
   _autoRefreshNextAt = Date.now();
   _startAutoRefreshTicker();
@@ -536,6 +594,22 @@ function _finishRefresh(manual, failed) {
   _autoRefreshInFlight = false;
   var btn = document.getElementById('fundManualRefreshBtn');
   if (btn) { btn.disabled = false; btn.textContent = '⟳ 立即刷新'; }
+  if (_closeRefreshPending) {
+    _closeRefreshPending = false;
+    _stopAutoRefresh(true);
+    return;
+  }
+  if (_eveningRefreshPending) {
+    _eveningRefreshPending = false;
+    if (!failed && _tableHasOfficialNav(_lastFundTableHtml)) {
+      _eveningDone = true;
+      _setAutoStatus('今日净值已更新 ' + _fmtClock(_autoRefreshLastAt), '#66bb6a');
+      _clearAutoStatusLater(10000);
+      return;
+    }
+    _scheduleEveningNavRefresh();
+    return;
+  }
   if (_autoRefreshEnabled) {
     if (failed) {
       _autoRefreshNextAt = Date.now() + Math.min(60, _autoRefreshInterval) * 1000;
@@ -569,6 +643,7 @@ function _doAutoRefresh(manual) {
     .then(function(r){ return r.ok ? r.text() : null; })
     .then(function(h){
       if (!h || h.indexOf('<tbody>') < 0) throw new Error('表格数据为空');
+      _lastFundTableHtml = h;
       // 内容没变化就不动 DOM，避免表格闪一下、滚动条跳回顶部
       if (ct && h !== before) {
         // 在替换前一刻记录滚动位置，避免请求期间用户滚动后被拉回原处
