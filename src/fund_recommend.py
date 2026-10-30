@@ -812,8 +812,9 @@ def _prefetch_result_stocks(results: list[dict]) -> None:
         from fund_stock_data import prefetch_stock_details
         from fund_watch import _parse_holdings
         _stocks: list[tuple[str, str]] = []
-        # 只为实际展示的 TOP + 自选预取持仓详情；全量预取会卡在保存阶段数分钟
-        _codes = _display_priority_codes(results, limit=SHOW_TOP)
+        # 只给 TOP10 + 自选预取持仓详情：全量/TOP50 在冷缓存时要多花 1~2 分钟，
+        # 但用户最常点的是前几名；其余基金点击时按需加载即可。
+        _codes = _display_priority_codes(results, limit=min(SHOW_TOP, 10))
         for _r in results:
             if _r.get("code") not in _codes:
                 continue
