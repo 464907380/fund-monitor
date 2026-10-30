@@ -91,7 +91,8 @@ def _estimate_td_from_holdings(code: str) -> float | None:
     return None
 
 
-def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dict[str, tuple[float, str]]:
+def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None,
+                           force_holdings: bool = False) -> dict[str, tuple[float, str]]:
     """批量获取基金当日涨跌幅，返回 {code: (涨跌幅%, 来源), ...}
 
     来源: lsjz=今日实际净值, holdings=持仓估算, fallback=降级
@@ -152,8 +153,9 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dic
         # 只有盘中才用持仓估算。收盘后官方净值还没出时，直接用批量预取的“昨日”兜底：
         # 逐个拉 1000+ 只基金持仓会被东财限频(514)，一次能拖 5~7 分钟，
         # 而收盘后的持仓估算本身也不是官方净值，晚上净值公布后会自动更新。
-        _need_est = (is_trading_day(datetime.date.today())
-                     and (9, 30) <= (_now2.hour, _now2.minute) < (15, 0))
+        _need_est = force_holdings or (
+            is_trading_day(datetime.date.today())
+            and (9, 30) <= (_now2.hour, _now2.minute) < (15, 0))
         if _need_est:
             try:
                 from fund_watch import _estimate_from_holdings
@@ -230,8 +232,9 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dic
     # 预取合并行情（仅盘中需要持仓估算）：并行收集所有候选持仓，
     # 合并股票一次性批量拉行情填缓存，之后各基金 _estimate_from_holdings 命中缓存
     # （_fetch_stock_quotes_batch 60s缓存），避免每只候选单独重复拉持仓/行情
-    _needs_est = ((9, 30) <= (now.hour, now.minute) < (15, 0)
-                  and is_trading_day(datetime.date.today()))
+    _needs_est = force_holdings or (
+        (9, 30) <= (now.hour, now.minute) < (15, 0)
+        and is_trading_day(datetime.date.today()))
     if _needs_est and codes:
         try:
             from fund_watch import _parse_holdings, _fetch_stock_quotes_batch
@@ -862,6 +865,49 @@ def _display_priority_codes(results: list[dict], limit: int = 0) -> set[str]:
         pass
     codes.discard("")
     return codes
+
+
+def _refine_top_td(results: list[dict]) -> None:
+    """收盘后只对展示区 TOP + 自选补一次持仓估算并重算分数。
+
+    全量逐只拉持仓会被东财 514 限频拖 5~7 分钟；这里先用昨日 fallback 快速
+    排完名，再只精算 TOP 100 左右，兼顾速度和展示准确性。
+    """
+    if not _HAS_TD or not results:
+        return
+    if datetime.datetime.now().hour < 15:
+        return  # 盘中评分本来就用持仓估算，无需再补
+    _codes = _display_priority_codes(results, limit=max(SHOW_TOP * 2, 100))
+    # 收盘后只要展示区还有非官方净值/非当日估算的数据，就补一次
+    if not any(r.get("code") in _codes and r.get("_td_src") != "lsjz" for r in results):
+        return
+    _list = [str(r.get("code")) for r in results
+             if r.get("code") in _codes and r.get("code")]
+    if not _list:
+        return
+    update_heartbeat("fund_recommend", progress=0, total=len(_list),
+                     overall_pct=96, phase="精确评分",
+                     detail=f"TOP {len(_list)} 补当日估算")
+    _td_map = _batch_fetch_estimates(_list, pct_base=96, force_holdings=True)
+    if not _td_map:
+        return
+    from fund_scoring import _calc_score as _calc_score_top
+    _fixed = 0
+    for r in results:
+        if r.get("code") not in _codes:
+            continue
+        item = _td_map.get(r.get("code"))
+        if not item or item[0] is None:
+            continue
+        td_val, td_src = item
+        r["td"] = round(float(td_val), 2)
+        r["_td_src"] = td_src
+        r["day"] = f"{float(td_val):+.2f}%"
+        r["score"] = _calc_score_top(r)
+        _fixed += 1
+    if _fixed:
+        results.sort(key=lambda x: x.get("score", 0), reverse=True)
+        log.info("TOP 精确评分: %d 只补入当日估算并重算", _fixed)
 
 
 def _backfill_missing_sc_mgr(results: list[dict], codes: set[str] | None = None) -> int:
@@ -1500,6 +1546,7 @@ def main() -> None:
                 update_heartbeat("fund_recommend", progress=0, total=1, overall_pct=95,
                                  phase="保存", detail=f"合并保存 {len(_combined)} 只", elapsed=_elapsed())
                 _supplement_self_selected(_combined)
+                _refine_top_td(_combined)
                 _final_c = len(_combined)
                 _save_result(_combined)
                 log.info("refilter 完成: 复用%d + 新增%d = %d 只, 总耗时%.1fs", len(_base), len(_scored_new), _final_c, _elapsed())
@@ -1552,6 +1599,7 @@ def main() -> None:
                 log.info("full 模式: 保存 %d 只结果", len(cached_results))
                 # 先补充自选基金再保存，确保最终数量与评分阶段一致
                 _supplement_self_selected(cached_results, td_map=td_map if _HAS_TD else None)
+                _refine_top_td(cached_results)
                 _final_count = len(cached_results)
                 update_heartbeat("fund_recommend", progress=_final_count, total=_final_count,
                                  overall_pct=97, phase="保存",
@@ -1752,6 +1800,7 @@ def main() -> None:
             print(f"   ✅ 限购检查 TOP {len(_top_pool)} 只: 筛掉 {_limit_dropped} 只, 保留 {len(_kept)} 只 ({_t3b-_t3:.1f}s)")
         # 先补充自选基金再保存，确保最终数量与评分阶段一致
         _supplement_self_selected(scored)
+        _refine_top_td(scored)
         _final_count = len(scored)
         # 保存前补全缺失的规模/经理（搭限购详情页便车，24h 磁盘缓存，二次运行 0 请求）
         try:
