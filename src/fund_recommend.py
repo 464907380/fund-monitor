@@ -878,7 +878,8 @@ def _refine_top_td(results: list[dict]) -> None:
     """
     if not _HAS_TD or not results:
         return
-    _codes = _display_priority_codes(results, limit=max(SHOW_TOP * 2, 100))
+    _top_n = max(SHOW_TOP * 2, 100)
+    _codes = _display_priority_codes(results, limit=_top_n)
     if datetime.datetime.now().hour < 15:
         # 盘中大批量评分用的是昨日 fallback；TOP 再补当天持仓估算
         if not any(r.get("code") in _codes and r.get("_td_src") == "fallback" for r in results):
@@ -893,7 +894,7 @@ def _refine_top_td(results: list[dict]) -> None:
         return
     update_heartbeat("fund_recommend", progress=0, total=len(_list),
                      overall_pct=96, phase="精确评分",
-                     detail=f"TOP {len(_list)} 补当日估算")
+                     detail=f"TOP{_top_n}+自选 共{len(_list)}只补当日估算")
     _td_map = _batch_fetch_estimates(_list, pct_base=96, force_holdings=True)
     if not _td_map:
         return
@@ -913,7 +914,7 @@ def _refine_top_td(results: list[dict]) -> None:
         _fixed += 1
     if _fixed:
         results.sort(key=lambda x: x.get("score", 0), reverse=True)
-        log.info("TOP 精确评分: %d 只补入当日估算并重算", _fixed)
+        log.info("TOP 精确评分: %d 只（TOP%d+自选）补入当日估算并重算", _fixed, _top_n)
 
 
 def _backfill_missing_sc_mgr(results: list[dict], codes: set[str] | None = None) -> int:
