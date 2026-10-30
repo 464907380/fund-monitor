@@ -312,6 +312,32 @@ def _save_fund_trend_cache_json(cache: dict) -> None:
         pass
 
 
+def _get_fund_trend_entry(code: str) -> dict | None:
+    """按代码读取单只基金的净值缓存（不加载整库），返回 {date, navs} 或 None。
+
+    评分阶段每只基金都要判断缓存，若每次都 _load_fund_trend_cache() 全量
+    反序列化 8000+ 只 × 800 点，CPU 会被反复加载整库拖满。
+    """
+    try:
+        if _trend_migrate_from_json() and os.path.exists(_TREND_CACHE_PATH):
+            _conn = _trend_db_conn()
+            _row = _conn.execute(
+                "SELECT date, navs FROM fund_trend WHERE code=?", (code,)).fetchone()
+            _conn.close()
+            if not _row:
+                return None
+            try:
+                return {"date": _row[0], "navs": json.loads(_row[1])}
+            except Exception:
+                return None
+    except Exception:
+        pass
+    try:
+        return _load_fund_trend_cache_json().get(code)
+    except Exception:
+        return None
+
+
 def _get_fund_trend_navs(code: str) -> list | None:
     """读取当天净值走势缓存，返回 [{d,v}] 或 None（无缓存/已过期）"""
     # 优先 SQLite 单行查询（快，不必全量加载）
@@ -354,16 +380,23 @@ def _set_fund_trend_navs(code: str, navs: list) -> None:
     except Exception:
         pass
     today = datetime.datetime.now().strftime("%Y-%m-%d")
+    _saved = [[n["d"], n["v"]] for n in navs]
     try:
         if _trend_migrate_from_json():
             _conn = _trend_db_conn()
             _conn.execute("CREATE TABLE IF NOT EXISTS fund_trend (code TEXT PRIMARY KEY, date TEXT, navs TEXT)")
             _conn.execute(
                 "INSERT OR REPLACE INTO fund_trend (code, date, navs) VALUES (?, ?, ?)",
-                (code, today, json.dumps([[n["d"], n["v"]] for n in navs], ensure_ascii=False))
+                (code, today, json.dumps(_saved, ensure_ascii=False))
             )
             _conn.commit()
             _conn.close()
+            # 同步更新进程内缓存：SQLite WAL 写入不一定会更新主库 mtime，
+            # 仅靠 mtime 检测会让同一进程的评分阶段读不到刚预取的数据，
+            # 从而把“已预取”的基金重新全量拉 38 页，推荐耗时爆炸。
+            global _TREND_CACHE_MEM
+            if _TREND_CACHE_MEM is not None:
+                _TREND_CACHE_MEM[code] = {"date": today, "navs": _saved}
             return
     except Exception:
         pass

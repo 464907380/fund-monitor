@@ -745,16 +745,16 @@ def _prefetch_nav_batch(codes: list[str], max_workers: int = 20) -> int:
     """评分前批量预取净值到趋势缓存（当天命中且足够则跳过），评分时命中缓存秒回。
     优先 pingzhongdata(1次请求拉全量)，失败回退 LSJZ 分页。返回预取成功数。"""
     try:
-        from fund_utils import _load_fund_trend_cache, _set_fund_trend_navs, fetch
-        from fund_watch import _parse_full_nav, _fetch_nav_from_lsjz
+        from fund_utils import _get_fund_trend_entry, _set_fund_trend_navs, fetch
+        from fund_watch import _parse_full_nav, _fetch_nav_from_lsjz, _required_nav_rows, _required_nav_pages
         from config import api_url
         _today = datetime.date.today().isoformat()
-        _tc = _load_fund_trend_cache()
+        _need_rows = _required_nav_rows()
         _todo = []
         for c in codes:
-            _e = _tc.get(c) or {}
-            if len(_e.get("navs") or []) >= 250 and _e.get("date") == _today:
-                continue  # 当天已命中且净值足够，跳过
+            _e = _get_fund_trend_entry(c) or {}
+            if len(_e.get("navs") or []) >= _need_rows and _e.get("date") == _today:
+                continue  # 当天已命中且净值足够（与评分同一阈值），跳过
             _todo.append(c)
         if not _todo:
             return 0
@@ -777,7 +777,7 @@ def _prefetch_nav_batch(codes: list[str], max_workers: int = 20) -> int:
                 except Exception:
                     pass
                 if not _navs:
-                    _navs = _fetch_nav_from_lsjz(code, max_pages=38, timeout=4)
+                    _navs = _fetch_nav_from_lsjz(code, max_pages=_required_nav_pages(), timeout=4)
                 if _navs and len(_navs) >= 30:
                     _set_fund_trend_navs(code, _navs[-800:])
                     return True
@@ -814,7 +814,11 @@ def _prefetch_result_stocks(results: list[dict]) -> None:
         from fund_stock_data import prefetch_stock_details
         from fund_watch import _parse_holdings
         _stocks: list[tuple[str, str]] = []
+        # 只为实际展示的 TOP + 自选预取持仓详情；全量预取会卡在保存阶段数分钟
+        _codes = _display_priority_codes(results, limit=SHOW_TOP)
         for _r in results:
+            if _r.get("code") not in _codes:
+                continue
             try:
                 for _h in (_parse_holdings(_r.get("code", "")) or []):
                     if _h.get("c") and _h.get("m") in ("sh", "sz"):
@@ -842,18 +846,41 @@ def _prefetch_result_stocks(results: list[dict]) -> None:
         pass
 
 
-def _backfill_missing_sc_mgr(results: list[dict]) -> int:
+def _display_priority_codes(results: list[dict], limit: int = 0) -> set[str]:
+    """需要补全规模/经理/持仓详情的基金代码。
+
+    结果文件会保留全部评分基金（供自选/缓存复用），但页面只展示 TOP 和自选；
+    对 1000+ 只全部抓详情页纯属浪费，是保存阶段的主要耗时来源。
+    """
+    _n = limit or max(SHOW_TOP * 2, 100)
+    codes = {str(r.get("code") or "") for r in results[:_n]}
+    try:
+        _fl = os.path.join(_RECOMMEND_DIR, "data", "fund_list.json")
+        if os.path.exists(_fl):
+            with open(_fl, encoding="utf-8") as _f:
+                codes.update(str(f.get("code") or "") for f in json.load(_f))
+    except Exception:
+        pass
+    codes.discard("")
+    return codes
+
+
+def _backfill_missing_sc_mgr(results: list[dict], codes: set[str] | None = None) -> int:
     """保存前补全缺失的规模/经理（搭限购详情页便车；低并发避免限频导致解析失败）。
-    返回补全的基金数。所有模式(full/refilter/rescore)保存时统一调用，避免表格"数据缺失"。"""
+    返回补全的基金数。默认只补展示优先级（TOP+自选），避免 1000+ 只详情页拖慢保存。"""
     try:
         from fund_watch import _parse_purchase_limit, _get_fund_manager, _get_fund_scale
-        _miss = [r for r in results if not r.get("mgr") or r.get("sc") is None]
+        _codes = codes or _display_priority_codes(results)
+        _miss = [r for r in results
+                 if r.get("code") in _codes and (not r.get("mgr") or r.get("sc") is None)]
         if not _miss:
             return 0
         with ThreadPoolExecutor(max_workers=10) as _se:
             list(_se.map(lambda r: _parse_purchase_limit(r["code"]), _miss))
         _fixed = 0
         for r in results:
+            if r.get("code") not in _codes:
+                continue
             if not r.get("mgr"):
                 _m = _get_fund_manager(r["code"])
                 if _m:
@@ -980,8 +1007,8 @@ def _score_one(code: str, name: str, limit_amount: float | None = None,
         # 直接跳过评分，避免拉全量净值浪费网络(接口慢时每只几十秒)
         if _SKIP_MISSING_PERF:
             try:
-                from fund_utils import _load_fund_trend_cache
-                _tc = _load_fund_trend_cache().get(code)
+                from fund_utils import _get_fund_trend_entry
+                _tc = _get_fund_trend_entry(code)
                 if _tc and _tc.get("navs") is not None and len(_tc["navs"]) < 250:
                     log.debug("跳过 %s(%s): 净值不足250天(收益缺失)", name, code)
                     return None
@@ -1730,16 +1757,21 @@ def main() -> None:
         # 保存前补全缺失的规模/经理（搭限购详情页便车，24h 磁盘缓存，二次运行 0 请求）
         try:
             from fund_watch import _parse_purchase_limit, _get_fund_manager, _get_fund_scale
-            _miss_scmgr = [r for r in scored if not r.get("mgr") or r.get("sc") is None]
+            _meta_codes = _display_priority_codes(scored)
+            _miss_scmgr = [r for r in scored
+                           if r.get("code") in _meta_codes
+                           and (not r.get("mgr") or r.get("sc") is None)]
             if _miss_scmgr:
                 with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_meta", default=10)) as _se:
                     list(_se.map(lambda _r: _parse_purchase_limit(_r["code"]), _miss_scmgr))
                 for _r in scored:
+                    if _r.get("code") not in _meta_codes:
+                        continue
                     if not _r.get("mgr"):
                         _r["mgr"] = _get_fund_manager(_r["code"])
                     if _r.get("sc") is None:
                         _r["sc"] = _get_fund_scale(_r["code"])
-                log.info("补全规模/经理: 尝试 %d 只", len(_miss_scmgr))
+                log.info("补全规模/经理: 尝试 %d 只（仅展示优先级）", len(_miss_scmgr))
         except Exception:
             pass
         # 把评分时拉取的净值走势批量写入共享缓存，供前端折线图直接复用

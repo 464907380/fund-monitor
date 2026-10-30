@@ -621,15 +621,15 @@ _DIM_LOOKBACK: dict[str, int] = {
 }
 
 
-def _required_nav_pages() -> int:
-    """根据当前启用的评分维度和筛选配置计算需要拉取的 LSJZ 页数。
-    
-    LSJZ 每页 20 条，额外加 5 页缓冲用于风险指标计算。
-    最少 5 页（100 条），最多 38 页（760 条 ≈ 3 年）。
+def _required_nav_rows() -> int:
+    """当前评分配置真正需要的最少净值条数。
+
+    预取和评分必须用同一个阈值：预取只看 250 条、评分却要 750 条时，
+    预取会误以为缓存够用而跳过，评分阶段再逐只全量拉 38 页 → 极慢。
     """
+    max_days = 0
     try:
         from fund_scoring import SCORE_DIMS
-        max_days = 0
         for name, _, weight, _ in SCORE_DIMS:
             if weight > 0:
                 days = _DIM_LOOKBACK.get(name, 0)
@@ -650,8 +650,16 @@ def _required_nav_pages() -> int:
             pass
     except Exception:
         max_days = 0
-    # 至少有 100 条（5页）保证风险指标有意义
-    pages = max(5, (max_days + 20 - 1) // 20 + 5)  # ceil + 5页缓冲
+    return max(100, max_days)
+
+
+def _required_nav_pages() -> int:
+    """根据当前启用的评分维度和筛选配置计算需要拉取的 LSJZ 页数。
+
+    LSJZ 每页 20 条，额外加 5 页缓冲用于风险指标计算。
+    最少 5 页（100 条），最多 38 页（760 条 ≈ 3 年）。
+    """
+    pages = max(5, (_required_nav_rows() + 20 - 1) // 20 + 5)  # ceil + 5页缓冲
     return min(pages, 38)
 
 
@@ -716,19 +724,15 @@ def get_scoring_data(code: str, quick: bool = False) -> dict:
     max_pages = _required_nav_pages()
     # 缓存至少要覆盖当前评分维度的最长窗口；旧逻辑只要求250条，
     # 会让721条净值被当成完整缓存，导致近3年收益(需要728条)永久缺失。
-    _required_rows = 250
-    for _dim_name, _scorer, _weight, _desc in SCORE_DIMS:
-        if _weight > 0:
-            _required_rows = max(_required_rows, _DIM_LOOKBACK.get(_dim_name, 0))
+    _required_rows = _required_nav_rows()
     full_nav = None
     # 磁盘净值缓存三级策略（推荐评分 _score_one / 折线图已写入）：
     #   ① 当天缓存 → 直接命中（O(1) 本地）
     #   ② 跨天缓存 → 增量更新：按缺口动态算页数拉取合并（缺多少拉多少，长假自动多拉几页）
     #   ③ 无缓存/缓存不足 → 全量拉取
     try:
-        from fund_utils import _load_fund_trend_cache
-        _cache_all = _load_fund_trend_cache()
-        _entry = _cache_all.get(code)
+        from fund_utils import _get_fund_trend_entry
+        _entry = _get_fund_trend_entry(code)
         if _entry and _entry.get("navs"):
             _old_navs = [{"d": _dd, "v": _vv} for _dd, _vv in _entry["navs"]]
             if _entry.get("date") == today:
