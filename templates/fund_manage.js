@@ -616,13 +616,28 @@ var _marketIndicesRequestSeq = 0;
 var _marketTrendRequestSeq = 0;
 var _latestMarketIndices = [];
 var _latestMarketIsTrading = false;
+var _marketCloseDate = '';
+var _marketCloseFetches = 0;
 function loadMarketIndices() {
-  // 收盘后（≥15:00）停止大盘定时刷新
-  var _nowH = new Date().getHours();
-  if (_nowH >= 15 && _marketTimer) {
+  var _now = new Date();
+  var _nowH = _now.getHours();
+  var _afterClose = _nowH >= 15;
+  if (_afterClose && _marketTimer) {
+    // 收盘后清掉 30 秒轮询，但不能直接 return：再补一次收盘价，
+    // 否则最后停留在 14:59:30 的涨跌，和收盘后的真实涨跌对不上。
     clearInterval(_marketTimer);
     _marketTimer = null;
-    return;
+    var _today = _now.toDateString();
+    if (_marketCloseDate !== _today) {
+      _marketCloseDate = _today;
+      _marketCloseFetches = 0;
+    }
+    if (_marketCloseFetches >= 2) return;
+    _marketCloseFetches++;
+    // 第一次收盘抓取后 15 秒再确认一次，避免刚好卡在 15:00:00 数据未落定
+    if (_marketCloseFetches === 1) {
+      setTimeout(loadMarketIndices, 15000);
+    }
   }
   var requestSeq = ++_marketIndicesRequestSeq;
   fetch(API + '/api/market-indices?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
@@ -992,7 +1007,11 @@ function _renderMarketKlineBody(t) {
       if (Math.abs(pts[k].x - mouseX) < Math.abs(nearest.x - mouseX)) nearest = pts[k];
     }
     var kk = nearest.k;
-    var prevC = kl[nearest.idx - 1] ? kl[nearest.idx - 1].c : kk.o;
+    // 最后一根用行情的昨收做基准，和看板涨跌保持完全一致；
+    // 其余K线仍用前一根收盘价。
+    var prevC = (nearest.idx === kl.length - 1 && t.prev_close)
+      ? t.prev_close
+      : (kl[nearest.idx - 1] ? kl[nearest.idx - 1].c : kk.o);
     var chg = kk.c - prevC;
     var pct = prevC ? (chg / prevC * 100) : 0;
     var sign = chg >= 0 ? '+' : '';
