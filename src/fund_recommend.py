@@ -148,14 +148,12 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dic
                     return (code, _cached_td, "lsjz")
             except Exception:
                 pass
-        # 需用"今日持仓估算"：盘中(9:30-15:00) 或 收盘后今日净值未发布(交易日内)。
-        # 收盘后净值未发布时优先持仓估算而非新浪昨日，避免修改筛选重跑后市场优选表
-        # 出现大量"昨日"涨跌。
         _now2 = datetime.datetime.now()
-        # 仅交易日才用持仓估算；非交易日(周末/节假日)直接走昨日/最近净值，避免误显示"估算"
+        # 只有盘中才用持仓估算。收盘后官方净值还没出时，直接用批量预取的“昨日”兜底：
+        # 逐个拉 1000+ 只基金持仓会被东财限频(514)，一次能拖 5~7 分钟，
+        # 而收盘后的持仓估算本身也不是官方净值，晚上净值公布后会自动更新。
         _need_est = (is_trading_day(datetime.date.today())
-                     and ((9, 30) <= (_now2.hour, _now2.minute) < (15, 0)
-                          or (is_after_market and not _today_nav_ready)))
+                     and (9, 30) <= (_now2.hour, _now2.minute) < (15, 0))
         if _need_est:
             try:
                 from fund_watch import _estimate_from_holdings
@@ -229,11 +227,11 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None) -> dic
     _total_gz = len(codes)
     _start_gz = time.time()
     _last_hb_pct = -1
-    # 预取合并行情（盘中 或 收盘后净值未发布都要持仓估算）：并行收集所有候选持仓，
+    # 预取合并行情（仅盘中需要持仓估算）：并行收集所有候选持仓，
     # 合并股票一次性批量拉行情填缓存，之后各基金 _estimate_from_holdings 命中缓存
     # （_fetch_stock_quotes_batch 60s缓存），避免每只候选单独重复拉持仓/行情
     _needs_est = ((9, 30) <= (now.hour, now.minute) < (15, 0)
-                  or (is_after_market and not _today_nav_ready and is_trading_day(datetime.date.today())))
+                  and is_trading_day(datetime.date.today()))
     if _needs_est and codes:
         try:
             from fund_watch import _parse_holdings, _fetch_stock_quotes_batch
@@ -1473,7 +1471,7 @@ def main() -> None:
                     log.info("refilter: 批量预取新增涨跌完成 %d 只 (%.1fs)", len(_td_prefetch), time.time() - _t3)
                     # 评分前批量预取新增候选净值（评分命中缓存秒回）
                     try:
-                        _prefetch_nav_batch([c["code"] for c in _new_cands], max_workers=15)
+                        _prefetch_nav_batch([c["code"] for c in _new_cands], max_workers=30)
                     except Exception:
                         pass
                     with ThreadPoolExecutor(max_workers=get_config("network", "max_workers", "recommend_scoring", default=50)) as _ex:
@@ -1656,7 +1654,7 @@ def main() -> None:
             print(f"   ⚠️ 预取失败(评分兜底重试): {_pf_exc}", flush=True)
         # 评分前批量预取净值到趋势缓存（评分命中秒回，避免逐只拉全量净值拖慢）
         try:
-            _prefetch_nav_batch([c["code"] for c in candidates], max_workers=15)
+            _prefetch_nav_batch([c["code"] for c in candidates], max_workers=30)
         except Exception:
             pass
 
