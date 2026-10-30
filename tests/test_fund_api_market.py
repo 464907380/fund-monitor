@@ -1,4 +1,4 @@
-﻿import datetime
+import datetime
 import json
 import os
 import sys
@@ -12,6 +12,42 @@ from src import fund_api_market
 
 
 class TestMarketTrends(unittest.TestCase):
+    def test_market_kline_period_length_and_live_close_match_quote(self) -> None:
+        today = datetime.date.today().isoformat()
+        daily_rows = []
+        for i in range(800):
+            day = (datetime.date.today() - datetime.timedelta(days=799 - i)).isoformat()
+            close = 100.0 + i
+            daily_rows.append({
+                "day": day,
+                "open": str(close - 0.5),
+                "high": str(close + 1),
+                "low": str(close - 1),
+                "close": str(close),
+                "volume": "1000",
+            })
+        daily_rows[-1]["day"] = today
+        quotes = {
+            "ok": True,
+            "is_trading": True,
+            "indices": [
+                {"symbol": symbol, "price": 999.5, "prev_close": 999.0}
+                for symbol in ("sh000001", "sz399001", "sz399006")
+            ],
+        }
+
+        with patch.object(fund_api_market, "api_market_indices", return_value=quotes), \
+                patch.object(fund_api_market, "fetch", return_value=json.dumps(daily_rows)):
+            one_month = fund_api_market._api_market_kline_impl("1m")
+            three_years = fund_api_market._api_market_kline_impl("3y")
+
+        self.assertEqual(len(one_month["klines"][0]["klines"]), 22)
+        self.assertEqual(len(three_years["klines"][0]["klines"]), 756)
+        for index_data in one_month["klines"]:
+            self.assertEqual(index_data["klines"][-1]["c"], 999.5)
+            self.assertEqual(index_data["current_price"], 999.5)
+            self.assertEqual(index_data["prev_close"], 999.0)
+
     def test_failed_symbol_does_not_hide_other_trends(self) -> None:
         today = datetime.date.today().isoformat()
         good_points = json.dumps([

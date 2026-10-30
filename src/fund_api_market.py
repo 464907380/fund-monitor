@@ -1,4 +1,4 @@
-﻿"""
+"""
 市场类 API 处理（大盘指数/分时/日K）—— 从 fund_server.Handler 拆分
 纯数据获取 + 解析 + 返回，不依赖 Handler 私有状态，便于单独测试与复用。
 """
@@ -213,25 +213,49 @@ def _api_market_trends_impl() -> dict:
         return {"ok": False, "error": str(e)}
 
 
-def api_market_kline() -> dict:
-    """大盘指数30日K线（含成交量，带短缓存）"""
-    return _market_cached("kline", 60, _api_market_kline_impl)
+# 大盘K线周期：label + 需要的交易日数（252/年，21/月，取常用近似）
+MARKET_KLINE_PERIODS: dict[str, tuple[str, int]] = {
+    "30d": ("近30日", 30),
+    "1m": ("近1月", 22),
+    "3m": ("近3月", 66),
+    "6m": ("近6月", 126),
+    "1y": ("近1年", 252),
+    "2y": ("近2年", 504),
+    "3y": ("近3年", 756),
+}
 
 
-def _api_market_kline_impl() -> dict:
-    """大盘指数30日K线（含成交量，用于画日K蜡烛图）。
+def api_market_kline(period: str = "30d") -> dict:
+    """大盘指数日K线（按周期，含成交量，带短缓存）"""
+    period = period if period in MARKET_KLINE_PERIODS else "30d"
+    return _market_cached(f"kline:{period}", 60, lambda: _api_market_kline_impl(period))
+
+
+def _api_market_kline_impl(period: str = "30d") -> dict:
+    """大盘指数日K线（含成交量，用于画日K蜡烛图）。
     新浪日K接口(scale=240)当日/盘中不含未收盘的今日日K → 用今日5分钟K合成一根
-    "今日日K"(O/H/L/C/成交量聚合)追加，使图上出现今天。非交易日无今日5分钟K则不加。"""
+    "今日日K"(O/H/L/C/成交量聚合)追加，使图上出现今天。非交易日无今日5分钟K则不加。
+    period 支持 30d/1m/3m/6m/1y/2y/3y。"""
     try:
+        label, days = MARKET_KLINE_PERIODS.get(period, MARKET_KLINE_PERIODS["30d"])
         symbols = [
             ("sh000001", "上证指数"),
             ("sz399001", "深证成指"),
             ("sz399006", "创业板指"),
         ]
+        # 多取 10 根余量，合成今日K线后再截取目标周期
+        fetch_len = min(1023, days + 10)
+        live = api_market_indices()
+        live_map = {
+            item.get("symbol"): item
+            for item in (live.get("indices") or [])
+            if item.get("symbol")
+        }
+        _today = datetime.date.today().isoformat()
         result = []
         for sym, name in symbols:
             url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-                   f"CN_MarketData.getKLineData?symbol={sym}&scale=240&ma=no&datalen=30")
+                   f"CN_MarketData.getKLineData?symbol={sym}&scale=240&ma=no&datalen={fetch_len}")
             raw = fetch(url)
             data = json.loads(raw)
             klines = []
@@ -245,7 +269,6 @@ def _api_market_kline_impl() -> dict:
                     "v": float(p.get("volume", 0)),
                 })
             # 今日日K缺失 → 用今日5分钟K合成今日日K追加
-            _today = datetime.date.today().isoformat()
             if not klines or klines[-1]["d"] != _today:
                 try:
                     url5 = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
@@ -264,8 +287,34 @@ def _api_market_kline_impl() -> dict:
                         })
                 except Exception:
                     pass  # 5分钟K失败则维持原状(无今日)
-            result.append({"name": name, "symbol": sym, "klines": klines})
-        return {"ok": True, "klines": result}
+            live_item = live_map.get(sym) or {}
+            current_price = live_item.get("price")
+            prev_close = live_item.get("prev_close")
+            if current_price and klines:
+                # 盘中/收盘后用实时价对齐最后一根K线，避免图上收盘价落后于行情
+                if klines[-1]["d"] == _today:
+                    last = klines[-1]
+                    last["c"] = float(current_price)
+                    last["h"] = max(last["h"], float(current_price))
+                    last["l"] = min(last["l"], float(current_price))
+                else:
+                    klines.append({
+                        "d": _today,
+                        "o": float(current_price),
+                        "h": float(current_price),
+                        "l": float(current_price),
+                        "c": float(current_price),
+                        "v": 0.0,
+                    })
+            klines = klines[-days:]
+            item = {"name": name, "symbol": sym, "klines": klines, "period": period,
+                    "period_label": label}
+            if current_price:
+                item["current_price"] = float(current_price)
+            if prev_close:
+                item["prev_close"] = float(prev_close)
+            result.append(item)
+        return {"ok": True, "period": period, "period_label": label, "klines": result}
     except Exception as e:
         log.error("/api/market-kline 异常", exc_info=True)
         return {"ok": False, "error": str(e)}

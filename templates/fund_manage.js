@@ -843,12 +843,89 @@ function _paintMarketKlines() {
     if (containers[i]) containers[i].innerHTML = svg;
   }
 }
-/** 大盘30日K线弹窗（K线 + 成交量 + 十字光标） */
+/** 大盘K线周期：默认近1月，支持 1月/3月/6月/1年/2年/3年 */
+var _MARKET_KLINE_PERIODS = [
+  ['1m', '近1月'], ['3m', '近3月'], ['6m', '近6月'],
+  ['1y', '近1年'], ['2y', '近2年'], ['3y', '近3年']
+];
+var _marketKlineModal = { idx: 0, name: '', period: '1m', cache: {} };
+
+function _setMarketKlineActive(period) {
+  var btns = document.querySelectorAll('#mktKRangeBtns button');
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute('data-period') === period;
+    btns[i].style.borderColor = on ? '#42a5f5' : '#444';
+    btns[i].style.color = on ? '#fff' : '#ccc';
+    btns[i].style.background = on ? 'rgba(66,165,245,0.15)' : 'rgba(255,255,255,0.04)';
+  }
+}
+
 function showMarketKline(idx) {
   var t = _marketKlineData[idx];
   if (!t || !t.klines || t.klines.length < 2) return;
-  var kl = t.klines;
-  var name = t.name;
+  _marketKlineModal.idx = idx;
+  _marketKlineModal.name = t.name;
+  _marketKlineModal.period = '1m';
+  _marketKlineModal.cache = {};
+  var btnHtml = '';
+  for (var i = 0; i < _MARKET_KLINE_PERIODS.length; i++) {
+    var p = _MARKET_KLINE_PERIODS[i];
+    btnHtml += '<button data-period="' + p[0] + '" onclick="switchMarketKlinePeriod(\'' + p[0] + '\')" style="margin:0 3px;padding:3px 12px;border-radius:4px;border:1px solid #444;background:rgba(255,255,255,0.04);color:#ccc;font-size:12px;cursor:pointer;">' + p[1] + '</button>';
+  }
+  var backdrop = document.getElementById('trendBackdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'trendBackdrop';
+    backdrop.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:99998;display:flex;align-items:center;justify-content:center;';
+    document.body.appendChild(backdrop);
+  }
+  backdrop.style.display = 'flex';
+  backdrop.onclick = function(){ backdrop.style.display = 'none'; };
+  backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:800px;width:96%;" onclick="event.stopPropagation();">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
+    + '<span id="mktKTitle" style="color:#e0e0e0;font-size:15px;font-weight:600;">' + t.name + ' - 近1月K线</span>'
+    + '<span onclick="document.getElementById(\'trendBackdrop\').style.display=\'none\'" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
+    + '<div style="text-align:center;margin-bottom:6px;" id="mktKRangeBtns">' + btnHtml + '</div>'
+    + '<div id="mktTooltip" style="text-align:center;font-size:13px;color:#e0e0e0;min-height:22px;margin-bottom:6px;">\u79fb\u52a8\u9f20\u6807\u67e5\u770b\u8be6\u60c5</div>'
+    + '<div id="mktKBody" style="min-height:260px;text-align:center;color:#888;padding-top:110px;">加载中...</div>'
+    + '</div>';
+  switchMarketKlinePeriod('1m');
+}
+
+function switchMarketKlinePeriod(period) {
+  _marketKlineModal.period = period;
+  _setMarketKlineActive(period);
+  var body = document.getElementById('mktKBody');
+  if (!body) return;
+  var key = _marketKlineModal.idx + ':' + period;
+  var cached = _marketKlineModal.cache[key];
+  if (cached) { _renderMarketKlineBody(cached); return; }
+  body.innerHTML = '<div style="padding-top:110px;color:#888;">加载中...</div>';
+  fetch(API + '/api/market-kline?period=' + encodeURIComponent(period) + '&_t=' + Date.now())
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d.ok || !d.klines || !d.klines.length) throw new Error(d.error || 'K线数据为空');
+      var item = d.klines[_marketKlineModal.idx];
+      if (!item || !item.klines || item.klines.length < 2) throw new Error('K线数据不足');
+      _marketKlineModal.cache[key] = item;
+      if (_marketKlineModal.period !== period) return;
+      _renderMarketKlineBody(item);
+    })
+    .catch(function(err){
+      if (_marketKlineModal.period !== period) return;
+      body.innerHTML = '<div style="padding-top:110px;color:#ef5350;">' + htmlEscape(err.message || '加载失败') + '</div>';
+    });
+}
+
+function _renderMarketKlineBody(t) {
+  var body = document.getElementById('mktKBody');
+  if (!body) return;
+  var kl = t.klines || [];
+  if (kl.length < 2) { body.innerHTML = '<div style="padding-top:110px;color:#888;">K线数据不足</div>'; return; }
+  var name = t.name || _marketKlineModal.name;
+  var label = t.period_label || '';
+  var title = document.getElementById('mktKTitle');
+  if (title) title.textContent = name + ' - ' + label + 'K线';
   var mn = Infinity, mx = -Infinity;
   for (var i = 0; i < kl.length; i++) {
     if (kl[i].l < mn) mn = kl[i].l;
@@ -858,11 +935,11 @@ function showMarketKline(idx) {
   var vMax = 0;
   for (var i = 0; i < kl.length; i++) if (kl[i].v > vMax) vMax = kl[i].v;
   vMax = vMax || 1;
-  var w = 520, h = 380, pad = 40, cw = w - pad * 2;
-  var ch = 210, vh = 70, vGap = 22;
+  var w = 720, h = 420, pad = 44, cw = w - pad * 2;
+  var ch = 240, vh = 80, vGap = 24;
   var n = kl.length;
   var candleW = cw / n;
-  var bodyW = Math.max(candleW * 0.62, 1.5);
+  var bodyW = Math.max(candleW * 0.62, 0.8);
   var parts = [];
   // 水平参考线（价格区）
   var gridRows = 5;
@@ -899,22 +976,7 @@ function showMarketKline(idx) {
   // 十字光标
   parts.push('<line id="mktKCrossX" x1="0" y1="0" x2="0" y2="0" stroke="#888" stroke-width="1" stroke-dasharray="4,3" opacity="0"/>');
   parts.push('<line id="mktKCrossY" x1="0" y1="0" x2="0" y2="0" stroke="#888" stroke-width="1" stroke-dasharray="4,3" opacity="0"/>');
-  var svgHtml = '<svg id="mktKSvg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" style="display:block;margin:0 auto;background:transparent;cursor:crosshair;">' + parts.join('') + '</svg>';
-  var backdrop = document.getElementById('trendBackdrop');
-  if (!backdrop) {
-    backdrop = document.createElement('div');
-    backdrop.id = 'trendBackdrop';
-    backdrop.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:99998;display:flex;align-items:center;justify-content:center;';
-    backdrop.onclick = function(){ backdrop.style.display = 'none'; };
-    document.body.appendChild(backdrop);
-  }
-  backdrop.style.display = 'flex';
-  backdrop.innerHTML = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;max-width:580px;width:92%;" onclick="event.stopPropagation();">'
-    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
-    + '<span style="color:#e0e0e0;font-size:15px;font-weight:600;">' + name + ' - 30日K线</span>'
-    + '<span onclick="document.getElementById(\'trendBackdrop\').style.display=\'none\'" style="cursor:pointer;color:#555;font-size:20px;">&times;</span></div>'
-    + '<div id="mktTooltip" style="text-align:center;font-size:13px;color:#e0e0e0;min-height:22px;margin-bottom:6px;">\u79fb\u52a8\u9f20\u6807\u67e5\u770b\u8be6\u60c5</div>'
-    + svgHtml + '</div>';
+  body.innerHTML = '<svg id="mktKSvg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" style="display:block;margin:0 auto;background:transparent;cursor:crosshair;max-width:100%;height:auto;">' + parts.join('') + '</svg>';
   var svg = document.getElementById('mktKSvg');
   var crossX = document.getElementById('mktKCrossX');
   var crossY = document.getElementById('mktKCrossY');

@@ -839,10 +839,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/market-kline":
-            """大盘指数30日K线（含成交量，用于画日K蜡烛图）—— 独立模块处理"""
+            """大盘指数日K线（支持 1月/3月/6月/1年/2年/3年切换，含成交量）"""
             try:
                 from fund_api_market import api_market_kline
-                self._send(*_json_response(api_market_kline()))
+                _period = params.get("period", ["30d"])[0]
+                self._send(*_json_response(api_market_kline(_period)))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
