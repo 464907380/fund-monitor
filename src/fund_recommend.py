@@ -153,9 +153,11 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None,
         # 只有盘中才用持仓估算。收盘后官方净值还没出时，直接用批量预取的“昨日”兜底：
         # 逐个拉 1000+ 只基金持仓会被东财限频(514)，一次能拖 5~7 分钟，
         # 而收盘后的持仓估算本身也不是官方净值，晚上净值公布后会自动更新。
-        _need_est = force_holdings or (
-            is_trading_day(datetime.date.today())
-            and (9, 30) <= (_now2.hour, _now2.minute) < (15, 0))
+        _is_intraday = (is_trading_day(datetime.date.today())
+                        and (9, 30) <= (_now2.hour, _now2.minute) < (15, 0))
+        # 大批量（>300只）盘中也不逐只拉持仓：先用新浪昨日批量兜底排完名，
+        # 排名出来后 _refine_top_td 只给 TOP 补当天估算。
+        _need_est = force_holdings or (_is_intraday and len(codes) <= 300)
         if _need_est:
             try:
                 from fund_watch import _estimate_from_holdings
@@ -189,15 +191,14 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None,
                         return (code, float(_m_val.group(1)), "lsjz")
             except Exception:
                 pass
-        # 收盘后净值未发布：批量预取的昨日 fallback 兜底（持仓估算失败时）
-        if is_after_market and not _today_nav_ready:
-            try:
-                from fund_utils import _TD_PROC
-                _pe = _TD_PROC.get(code)
-                if _pe and _pe.get("date") == today_str and _pe.get("src") == "fallback" and _pe.get("td") is not None:
-                    return (code, _pe["td"], "fallback")
-            except Exception:
-                pass
+        # 批量新浪兜底数据（收盘后净值未发布 / 盘中大批量快速评分）
+        try:
+            from fund_utils import _TD_PROC
+            _pe = _TD_PROC.get(code)
+            if _pe and _pe.get("date") == today_str and _pe.get("src") == "fallback" and _pe.get("td") is not None:
+                return (code, _pe["td"], "fallback")
+        except Exception:
+            pass
         try:
             # 1. 新浪财经（轻量，速度快）
             _url = f"https://hq.sinajs.cn/list=of{code}"
@@ -232,9 +233,9 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None,
     # 预取合并行情（仅盘中需要持仓估算）：并行收集所有候选持仓，
     # 合并股票一次性批量拉行情填缓存，之后各基金 _estimate_from_holdings 命中缓存
     # （_fetch_stock_quotes_batch 60s缓存），避免每只候选单独重复拉持仓/行情
-    _needs_est = force_holdings or (
-        (9, 30) <= (now.hour, now.minute) < (15, 0)
-        and is_trading_day(datetime.date.today()))
+    _is_intraday = ((9, 30) <= (now.hour, now.minute) < (15, 0)
+                    and is_trading_day(datetime.date.today()))
+    _needs_est = force_holdings or (_is_intraday and len(codes) <= 300)
     if _needs_est and codes:
         try:
             from fund_watch import _parse_holdings, _fetch_stock_quotes_batch
@@ -270,8 +271,10 @@ def _batch_fetch_estimates(codes: list[str], pct_base: int | None = None,
                 _fetch_stock_quotes_batch(_all_sina)
         except Exception:
             pass
-    # 收盘后净值未发布 → 新浪基金批量预取昨日涨跌（并发分块拉取，替代 1733 只逐只请求）
-    if is_after_market and not _today_nav_ready and codes:
+    # 收盘后净值未发布 / 盘中大批量快速评分 → 新浪基金批量预取昨日涨跌
+    # （并发分块拉取，替代 1000+ 只逐只请求）
+    _bulk_fast = _is_intraday and not _needs_est and len(codes) > 300
+    if codes and ((is_after_market and not _today_nav_ready) or _bulk_fast):
         try:
             import urllib.request as _ur
             from fund_utils import _TD_PROC
@@ -875,12 +878,15 @@ def _refine_top_td(results: list[dict]) -> None:
     """
     if not _HAS_TD or not results:
         return
-    if datetime.datetime.now().hour < 15:
-        return  # 盘中评分本来就用持仓估算，无需再补
     _codes = _display_priority_codes(results, limit=max(SHOW_TOP * 2, 100))
-    # 收盘后只要展示区还有非官方净值/非当日估算的数据，就补一次
-    if not any(r.get("code") in _codes and r.get("_td_src") != "lsjz" for r in results):
-        return
+    if datetime.datetime.now().hour < 15:
+        # 盘中大批量评分用的是昨日 fallback；TOP 再补当天持仓估算
+        if not any(r.get("code") in _codes and r.get("_td_src") == "fallback" for r in results):
+            return
+    else:
+        # 收盘后只要展示区还有非官方净值的数据，就补一次
+        if not any(r.get("code") in _codes and r.get("_td_src") != "lsjz" for r in results):
+            return
     _list = [str(r.get("code")) for r in results
              if r.get("code") in _codes and r.get("code")]
     if not _list:
