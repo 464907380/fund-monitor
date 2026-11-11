@@ -150,6 +150,9 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
             _src_badge = '<span style="font-size:10px;color:#4caf50;margin-left:3px;">净值</span>'
         elif _src == "holdings":
             _src_badge = '<span style="font-size:10px;color:#ff9800;margin-left:3px;">估算</span>'
+        elif _src == "index":
+            _src_badge = ('<span style="font-size:10px;color:#42a5f5;margin-left:3px;" '
+                          'title="ETF联接基金：按跟踪指数实时涨跌估算，不是持仓估算">指数</span>')
         elif _src == "fallback" or not _src:
             _src_badge = '<span style="font-size:10px;color:#888;margin-left:3px;">昨日</span>'
         _err_badge = _est_err_badge(_fcode)
@@ -304,6 +307,9 @@ def _web_rich_recommend_table(fresh: list[dict] | None = None) -> str:
             _src_badge = '<span style="font-size:10px;color:#4caf50;margin-left:3px;">净值</span>'
         elif _src == "holdings":
             _src_badge = '<span style="font-size:10px;color:#ff9800;margin-left:3px;">估算</span>'
+        elif _src == "index":
+            _src_badge = ('<span style="font-size:10px;color:#42a5f5;margin-left:3px;" '
+                          'title="ETF联接基金：按跟踪指数实时涨跌估算，不是持仓估算">指数</span>')
         elif _src == "fallback" or not _src:
             _src_badge = '<span style="font-size:10px;color:#888;margin-left:3px;">昨日</span>'
         _err_badge = _est_err_badge(_fund_code)

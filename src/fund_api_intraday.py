@@ -501,6 +501,61 @@ def _base_nav(code: str, target_date: str) -> tuple[float | None, str, float | N
 # 主流程
 # ═══════════════════════════════════════════════
 
+def _build_index_intraday(code: str, name: str, symbol: str, target: str) -> dict | None:
+    """ETF 联接基金：用跟踪指数的 5 分钟 K 线合成当日估算曲线。"""
+    try:
+        bars, stale = _get_a_bars(symbol)
+        if not bars:
+            return None
+        prev = _fetch_a_prev_close(symbol, target)
+        if not prev:
+            return None
+        by_time = {b["t"]: b["c"] for b in bars if b["d"] == target}
+        points: list[dict] = []
+        for hhmm, offset in _canonical_times():
+            close = by_time.get(hhmm)
+            if close is None:
+                continue
+            points.append({
+                "t": hhmm,
+                "off": offset,
+                "pct": round((close - prev) / prev * 100, 3),
+            })
+        if len(points) < 2:
+            return None
+        base_nav, base_date, actual_pct = _base_nav(code, target)
+        if actual_pct is not None:
+            points[-1]["pct"] = round(float(actual_pct), 3)
+        if base_nav:
+            for point in points:
+                point["nav"] = round(base_nav * (1 + point["pct"] / 100), 4)
+        warnings = ["ETF联接基金：按跟踪指数估算，不是持仓估算"]
+        if stale:
+            warnings.append("指数行情来自缓存，可能延迟")
+        return {
+            "ok": True,
+            "code": code,
+            "name": name,
+            "date": target,
+            "base_nav": base_nav,
+            "base_date": base_date,
+            "points": points,
+            "last_pct": points[-1]["pct"],
+            "actual_pct": actual_pct,
+            "coverage": 100.0,
+            "holdings_count": 0,
+            "hk_weight": 0.0,
+            "is_trading": target == _now().strftime("%Y-%m-%d") and _is_trading_time_now(),
+            "stale": stale,
+            "warning": "；".join(warnings),
+            "source": "index",
+            "tracking_index": symbol,
+            "updated_at": _now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    except Exception:
+        return None
+
+
 def _build_intraday(code: str, target_date: str | None = None) -> dict:
     now = _now()
     today = now.date().isoformat()
@@ -629,6 +684,16 @@ def _build_intraday(code: str, target_date: str | None = None) -> dict:
     if coverage < MIN_COVERAGE:
         _name = _get_fund_name(code)
         if "ETF联接" in _name or "联接" in _name:
+            # ETF 联接基金：改用跟踪指数的 5 分钟走势，明确标注“指数估算”
+            try:
+                from fund_watch import _etf_tracking_index
+                _index_sym = _etf_tracking_index(code)
+            except Exception:
+                _index_sym = None
+            if _index_sym:
+                _index_data = _build_index_intraday(code, _name, _index_sym, target)
+                if _index_data is not None:
+                    return _index_data
             return {
                 "ok": False,
                 "code": code,

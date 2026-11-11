@@ -4405,7 +4405,12 @@ function _renderIntraday(d) {
   var tip = document.getElementById('trendLoadTip');
   if (tip) {
     var cov = (typeof d.coverage === 'number') ? d.coverage.toFixed(1) : '--';
-    var txt = (d.date || '') + ' \u00b7 \u524d\u5341\u5927\u6301\u4ed3\u8986\u76d6\u7387 ' + cov + '% \u00b7 \u4f30\u7b97\u4ec5\u4f9b\u53c2\u8003';
+    var txt;
+    if (d.source === 'index') {
+      txt = (d.date || '') + ' \u00b7 \u6309\u8ddf\u8e2a\u6307\u6570\u4f30\u7b97\uff08\u975e\u6301\u4ed3\u4f30\u7b97\uff09';
+    } else {
+      txt = (d.date || '') + ' \u00b7 \u524d\u5341\u5927\u6301\u4ed3\u8986\u76d6\u7387 ' + cov + '% \u00b7 \u4f30\u7b97\u4ec5\u4f9b\u53c2\u8003';
+    }
     if (d.actual_pct !== undefined && d.actual_pct !== null) {
       txt += ' \u00b7 \u4eca\u65e5\u5b9e\u9645 ' + _trendPct(d.actual_pct);
     }

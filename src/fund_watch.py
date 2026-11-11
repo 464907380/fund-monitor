@@ -143,6 +143,64 @@ def _parse_full_nav(data: str) -> list[dict] | None:
         return None
 
 
+# ETF 联接基金：股票持仓占比极低，改用跟踪指数做当日估算（明确标注“指数”，不是持仓估算）
+_ETF_INDEX_RULES = [
+    ("中证A500", "sh000510"),
+    ("沪深300", "sh000300"),
+    ("中证500", "sh000905"),
+    ("中证1000", "sh000852"),
+    ("中证A50", "sh000903"),
+    ("上证50", "sh000016"),
+    ("科创50", "sh000688"),
+    ("创业板", "sz399006"),
+]
+_ETF_INDEX_QUOTE_CACHE: dict[str, tuple[float, float]] = {}
+_ETF_INDEX_LOCK = threading.Lock()
+
+
+def _etf_tracking_index(code: str) -> str | None:
+    """返回 ETF 联接基金跟踪的指数代码；普通基金/无法识别时返回 None。"""
+    from fund_utils import _get_fund_name
+    name = _get_fund_name(code) or ""
+    if "ETF联接" not in name and "联接" not in name:
+        return None
+    for keyword, symbol in _ETF_INDEX_RULES:
+        if keyword in name:
+            return symbol
+    return None
+
+
+def _estimate_etf_index(code: str) -> float | None:
+    """ETF 联接基金按跟踪指数实时涨跌估算，30 秒缓存。"""
+    symbol = _etf_tracking_index(code)
+    if not symbol:
+        return None
+    now = time.time()
+    with _ETF_INDEX_LOCK:
+        cached = _ETF_INDEX_QUOTE_CACHE.get(symbol)
+    if cached and now - cached[0] < 30:
+        return cached[1]
+    try:
+        import urllib.request as _ur
+        _url = f"https://hq.sinajs.cn/list=s_{symbol}"
+        _req = _ur.Request(_url, headers={"User-Agent": "Mozilla/5.0",
+                                          "Referer": "https://finance.sina.com.cn"})
+        with _ur.urlopen(_req, timeout=6) as _r:
+            _text = _r.read().decode("gbk", errors="ignore")
+        _m = re.search(r'="([^"]*)"', _text)
+        if not _m:
+            return None
+        _parts = _m.group(1).split(",")
+        if len(_parts) < 4 or not _parts[3]:
+            return None
+        _pct = round(float(_parts[3]), 2)
+        with _ETF_INDEX_LOCK:
+            _ETF_INDEX_QUOTE_CACHE[symbol] = (now, _pct)
+        return _pct
+    except Exception:
+        return None
+
+
 def _parse_real_time(code: str) -> tuple[float | None, str]:
     """获取实时估算涨跌幅，返回 (涨跌幅, 数据来源)
     来源: lsjz=实际净值, holdings=持仓估算
@@ -191,6 +249,13 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
             if est is not None:
                 record_estimate(code, est)  # 记录盘中估算，供收盘后对比实际净值
                 return (est, "holdings")
+        except Exception:
+            pass
+        # ETF 联接基金股票持仓太低，退化为跟踪指数估算（界面标“指数”）
+        try:
+            idx_est = _estimate_etf_index(code)
+            if idx_est is not None:
+                return (idx_est, "index")
         except Exception:
             pass
     return (None, "")
