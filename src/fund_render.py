@@ -139,8 +139,14 @@ def _web_rich_fund_table(rows: list[dict]) -> str:
         parts.append('<td style="padding:3px 6px;border-bottom:1px solid #333;text-align:center;white-space:nowrap;">' + _trend_html + '</td>')
         _v = r.get("_day", "")
         _src = r.get("_td_src", "")
+        _etf_na = (not str(_v).strip()
+                   and ("ETF联接" in str(_fname) or "联接" in str(_fname)))
         _src_badge = ""
-        if _src == "lsjz":
+        if _etf_na:
+            _v = "—"
+            _src_badge = ('<span style="font-size:10px;color:#888;margin-left:3px;" '
+                          'title="ETF联接基金主要持有目标ETF，前十大股票持仓占比太低，无法用股票持仓估算当日涨跌">不适用</span>')
+        elif _src == "lsjz":
             _src_badge = '<span style="font-size:10px;color:#4caf50;margin-left:3px;">净值</span>'
         elif _src == "holdings":
             _src_badge = '<span style="font-size:10px;color:#ff9800;margin-left:3px;">估算</span>'

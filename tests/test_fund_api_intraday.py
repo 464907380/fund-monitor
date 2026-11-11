@@ -206,6 +206,25 @@ class TestBuildIntraday(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertEqual(data["reason"], "low_coverage")
 
+    def test_etf_feeder_low_coverage_gets_specific_reason(self) -> None:
+        holds = [{"c": "000001", "n": "A", "m": "sz", "w": 0.2,
+                  "sym": "sz000001", "supported": True}]
+        bars = {"sz000001": [
+            {"d": "2026-10-27", "t": "15:00", "c": 10.0},
+            {"d": "2026-10-28", "t": "15:00", "c": 10.1},
+        ]}
+        now = datetime.datetime(2026, 10, 28, 16, 0)
+        with patch.object(intraday, "_now", return_value=now), \
+                patch.object(intraday, "_prepare_holdings", return_value=holds), \
+                patch.object(intraday, "_get_a_bars", side_effect=lambda sym: (bars[sym], False)), \
+                patch.object(intraday, "_is_trading_time_now", return_value=False), \
+                patch.object(intraday, "_get_fund_name", return_value="易方达沪深300ETF联接A"), \
+                patch.object(intraday, "_load_navs", return_value=[]):
+            data = intraday._build_intraday("110020")
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["reason"], "etf_feeder")
+        self.assertIn("ETF联接", data["error"])
+
 
 class TestApiCache(unittest.TestCase):
     def test_invalid_code(self) -> None:

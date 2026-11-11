@@ -627,6 +627,17 @@ def _build_intraday(code: str, target_date: str | None = None) -> dict:
 
     points, coverage = _weighted_curve(supported, series, prev_close, times)
     if coverage < MIN_COVERAGE:
+        _name = _get_fund_name(code)
+        if "ETF联接" in _name or "联接" in _name:
+            return {
+                "ok": False,
+                "code": code,
+                "reason": "etf_feeder",
+                "error": (f"ETF联接基金主要持有目标ETF，前十大股票持仓仅占{coverage:.1f}%，"
+                          "无法用股票持仓估算当日涨跌"),
+                "date": target,
+                "coverage": coverage,
+            }
         return {
             "ok": False,
             "code": code,
