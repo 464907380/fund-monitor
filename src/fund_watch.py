@@ -145,6 +145,7 @@ def _parse_full_nav(data: str) -> list[dict] | None:
 
 # ETF 联接基金：股票持仓占比极低，改用跟踪指数做当日估算（明确标注“指数”，不是持仓估算）
 _ETF_INDEX_RULES = [
+    ("标普红利低波50", "sh515450"),  # 南方标普红利低波50ETF联接，用目标ETF行情代理
     ("中证A500", "sh000510"),
     ("沪深300", "sh000300"),
     ("中证500", "sh000905"),
@@ -201,6 +202,16 @@ def _estimate_etf_index(code: str) -> float | None:
         return None
 
 
+def _record_etf_index_estimate(code: str) -> None:
+    """收盘后记录一次指数估算，供“估算 vs 实际净值”误差历史使用。"""
+    try:
+        idx = _estimate_etf_index(code)
+        if idx is not None:
+            record_estimate(code, idx)
+    except Exception:
+        pass
+
+
 def _parse_real_time(code: str) -> tuple[float | None, str]:
     """获取实时估算涨跌幅，返回 (涨跌幅, 数据来源)
     来源: lsjz=实际净值, holdings=持仓估算
@@ -220,6 +231,7 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
     if after_market:
         _cached_td = _get_td_lsjz_cache(code)
         if _cached_td is not None:
+            _record_etf_index_estimate(code)
             return (_cached_td, "lsjz")
 
     # 查 LSJZ 实际净值（今日有净值则用今日；非交易日返回最近净值）
@@ -236,6 +248,7 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
                 _v = float(m_val.group(1))
                 if after_market:
                     _set_td_lsjz_cache(code, _v)
+                    _record_etf_index_estimate(code)
                 return (_v, "lsjz")
             # 非交易日 → 返回最近净值，不做估算
             if not is_trading:
@@ -255,6 +268,7 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
         try:
             idx_est = _estimate_etf_index(code)
             if idx_est is not None:
+                record_estimate(code, idx_est)  # 指数估算也纳入“估算 vs 实际净值”误差统计
                 return (idx_est, "index")
         except Exception:
             pass
