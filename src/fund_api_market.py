@@ -3,6 +3,7 @@
 纯数据获取 + 解析 + 返回，不依赖 Handler 私有状态，便于单独测试与复用。
 """
 import json
+import os
 import time
 import threading
 import datetime
@@ -50,6 +51,89 @@ def _market_cached(key: str, ttl_on: float, fn) -> dict:
     with _MARKET_CACHE_LOCK:
         _MARKET_CACHE[key] = (time.time(), _data)
     return _data
+
+
+# ── 大盘K线本地 SQLite 缓存：接口单次 14~22 秒，落库后点开直接本地读 ──
+_KLINE_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "data", "market_kline_cache.db")
+_KLINE_DB_INIT = False
+_KLINE_REFRESHING: set[str] = set()
+_KLINE_REFRESH_LOCK = threading.Lock()
+
+
+def _kline_db():
+    import sqlite3
+    conn = sqlite3.connect(_KLINE_DB_PATH, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
+def _kline_db_init() -> None:
+    global _KLINE_DB_INIT
+    if _KLINE_DB_INIT:
+        return
+    _KLINE_DB_INIT = True
+    try:
+        os.makedirs(os.path.dirname(_KLINE_DB_PATH), exist_ok=True)
+        conn = _kline_db()
+        conn.execute("CREATE TABLE IF NOT EXISTS market_kline ("
+                     "period TEXT PRIMARY KEY, ts REAL NOT NULL, data TEXT NOT NULL)")
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.debug("大盘K线缓存库初始化失败: %s", e)
+
+
+def _load_kline_cache(period: str) -> tuple[float, dict] | None:
+    _kline_db_init()
+    try:
+        conn = _kline_db()
+        row = conn.execute("SELECT ts, data FROM market_kline WHERE period=?", (period,)).fetchone()
+        conn.close()
+        if row:
+            return float(row[0]), json.loads(row[1])
+    except Exception:
+        pass
+    return None
+
+
+def _save_kline_cache(period: str, data: dict) -> None:
+    _kline_db_init()
+    try:
+        conn = _kline_db()
+        conn.execute("INSERT OR REPLACE INTO market_kline(period, ts, data) VALUES (?,?,?)",
+                     (period, time.time(), json.dumps(data, ensure_ascii=False)))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.debug("大盘K线缓存写入失败 %s: %s", period, e)
+
+
+def _refresh_kline_async(period: str) -> None:
+    """后台刷新本地K线；同一周期只允许一个刷新线程。"""
+    with _KLINE_REFRESH_LOCK:
+        if period in _KLINE_REFRESHING:
+            return
+        _KLINE_REFRESHING.add(period)
+
+    def _worker():
+        try:
+            data = _api_market_kline_impl(period)
+            if isinstance(data, dict) and data.get("ok"):
+                _save_kline_cache(period, data)
+        except Exception:
+            pass
+        finally:
+            with _KLINE_REFRESH_LOCK:
+                _KLINE_REFRESHING.discard(period)
+
+    threading.Thread(target=_worker, name=f"market-kline-{period}", daemon=True).start()
+
+
+def _kline_cache_ttl() -> float:
+    # 盘中日K最后一根会变，5分钟刷新；收盘后/非交易日基本固定，30分钟刷新
+    return 300.0 if _is_trading_time_now() else 1800.0
 
 
 def api_market_indices() -> dict:
@@ -226,9 +310,49 @@ MARKET_KLINE_PERIODS: dict[str, tuple[str, int]] = {
 
 
 def api_market_kline(period: str = "30d") -> dict:
-    """大盘指数日K线（按周期，含成交量，带短缓存）"""
+    """大盘指数日K线：内存缓存 → SQLite 本地缓存 → 网络拉取。
+
+    本地有数据时立即返回；过期则在后台刷新，不再让用户每次点开等 10~20 秒。
+    """
     period = period if period in MARKET_KLINE_PERIODS else "30d"
-    return _market_cached(f"kline:{period}", 60, lambda: _api_market_kline_impl(period))
+    now = time.time()
+    with _MARKET_CACHE_LOCK:
+        mem = _MARKET_CACHE.get(f"kline:{period}")
+        if mem and now - mem[0] < _kline_cache_ttl():
+            return mem[1]
+    cached = _load_kline_cache(period)
+    if cached:
+        ts, data = cached
+        with _MARKET_CACHE_LOCK:
+            _MARKET_CACHE[f"kline:{period}"] = (ts, data)
+        if now - ts >= _kline_cache_ttl():
+            _refresh_kline_async(period)
+        return data
+    # 首次没有任何本地数据，只能同步拉一次；之后都走本地
+    data = _api_market_kline_impl(period)
+    if isinstance(data, dict) and data.get("ok"):
+        _save_kline_cache(period, data)
+        with _MARKET_CACHE_LOCK:
+            _MARKET_CACHE[f"kline:{period}"] = (time.time(), data)
+    return data
+
+
+def warm_market_kline_cache() -> None:
+    """启动后在后台把所有常用周期预热到本地库，首次点开也尽量快。"""
+    def _warm():
+        for _p in MARKET_KLINE_PERIODS:
+            try:
+                cached = _load_kline_cache(_p)
+                if cached and time.time() - cached[0] < _kline_cache_ttl():
+                    continue
+                data = _api_market_kline_impl(_p)
+                if isinstance(data, dict) and data.get("ok"):
+                    _save_kline_cache(_p, data)
+                    with _MARKET_CACHE_LOCK:
+                        _MARKET_CACHE[f"kline:{_p}"] = (time.time(), data)
+            except Exception:
+                continue
+    threading.Thread(target=_warm, name="market-kline-warm", daemon=True).start()
 
 
 def _api_market_kline_impl(period: str = "30d") -> dict:

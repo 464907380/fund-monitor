@@ -3223,6 +3223,12 @@ def _background_refresh_recommend_cache():
     ③推荐表缓存(读文件渲染,快)。避免重启后首屏冷启动等 1-2 分钟。"""
     # 启动立即预热一次，不等 60s
     try:
+        # 大盘K线落 SQLite 并后台预热，避免每次点开等 10~20 秒
+        try:
+            from fund_api_market import warm_market_kline_cache
+            warm_market_kline_cache()
+        except Exception:
+            pass
         # 0. 个股详情缓存(618只×K线/FGL/概况)全量载入进程内，避免首次点击持仓解析130MB卡顿
         try:
             _f10_cache = globals().setdefault("_f10_cache", {})

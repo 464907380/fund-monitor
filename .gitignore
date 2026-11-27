@@ -57,6 +57,11 @@ data/fund_stock_detail_cache.db-wal
 data/fund_stock_detail_cache.db-shm
 data/fund_stock_detail_cache.json
 
+# 大盘K线 SQLite 本地缓存（自动生成，避免每次点开等 10~20 秒）
+data/market_kline_cache.db
+data/market_kline_cache.db-wal
+data/market_kline_cache.db-shm
+
 # 净值走势缓存迁移备份
 data/fund_trend_cache.json.bak
 
