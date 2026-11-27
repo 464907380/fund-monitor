@@ -18,7 +18,7 @@ import logging
 
 # 同目录模块
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fund_utils import read_all_heartbeats, read_heartbeat, is_heartbeat_alive, write_heartbeat, update_heartbeat, clear_heartbeat, heartbeat_age, is_trading_day, HISTORY_DIR, setup_log, _get_fund_name, _get_fund_trend_navs, _set_fund_trend_navs, _calendar_pct_series
+from fund_utils import read_all_heartbeats, read_heartbeat, is_heartbeat_alive, write_heartbeat, update_heartbeat, clear_heartbeat, heartbeat_age, is_trading_day, HISTORY_DIR, setup_log, _get_fund_name, _get_fund_trend_navs, _get_fund_trend_entry, _set_fund_trend_navs, _calendar_pct_series
 from config import CFG, api_url, get_timeout, get_config
 
 log = logging.getLogger("fund_server")
@@ -427,17 +427,48 @@ _trend_full_cache: dict[str, tuple[float, list]] = {}
 _TREND_FULL_TTL = 600  # 10 分钟
 
 
+_TREND_REFRESHING: set[str] = set()
+_TREND_REFRESH_LOCK = threading.Lock()
+
+
+def _refresh_trend_async(code: str) -> None:
+    """后台补齐单只基金近三年净值到 SQLite，不阻塞走势图打开。"""
+    with _TREND_REFRESH_LOCK:
+        if code in _TREND_REFRESHING:
+            return
+        _TREND_REFRESHING.add(code)
+
+    def _worker():
+        try:
+            from fund_watch import _fetch_nav_from_lsjz
+            navs = _fetch_nav_from_lsjz(code, max_pages=38)
+            if navs:
+                _set_fund_trend_navs(code, navs)
+                _trend_full_cache[code] = (time.time(), navs)
+        except Exception:
+            pass
+        finally:
+            with _TREND_REFRESH_LOCK:
+                _TREND_REFRESHING.discard(code)
+
+    threading.Thread(target=_worker, name=f"fund-trend-{code}", daemon=True).start()
+
+
 def _trend_full(code: str, force: bool = False) -> list:
-    """获取基金近三年完整净值序列 [{d,v}]：内存 → 磁盘当天缓存（推荐进程预热）→ 拉取并落盘"""
+    """获取基金近三年完整净值序列 [{d,v}]：内存 → 本地 SQLite（过期也先用）→ 后台补齐。"""
     now = time.time()
     _c = _trend_full_cache.get(code)
     if not force and _c and now - _c[0] < _TREND_FULL_TTL:
         return _c[1]
     if not force:
-        # 磁盘当天缓存：推荐运行/之前折线图已拉过时直接复用，不再请求网络
-        disk_navs = _get_fund_trend_navs(code)
-        if disk_navs:
+        # 本地库有数据就先秒开；日期不是今天/长度不足时后台补，不阻塞用户
+        entry = _get_fund_trend_entry(code)
+        if entry and entry.get("navs"):
+            disk_navs = [{"d": d, "v": v} for d, v in entry["navs"]]
             _trend_full_cache[code] = (now, disk_navs)
+            _today = datetime.date.today().isoformat()
+            if entry.get("date") != _today or len(disk_navs) < 750:
+                _refresh_trend_async(code)
             return disk_navs
     from fund_watch import _fetch_nav_from_lsjz
     navs = _fetch_nav_from_lsjz(code, max_pages=38)  # 38页×20条≈760条，覆盖近3年
@@ -2208,12 +2239,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # 自然月窗口需要的历史行数（约21个交易日/月），不足则强制重拉
                 _need_rows = max(days, _months * 21 + 2) if _months else days
                 navs = _trend_full(code)
-                if len(navs) < _need_rows:
-                    # 缓存数据不足请求周期（如旧缓存只有近1年）→ 强制重新拉取并升级缓存
-                    _trend_full_cache.pop(code, None)
-                    navs = _trend_full(code, force=True)
+                _partial = len(navs) < _need_rows
+                if _partial:
+                    # 本地数据不足：先展示已有部分，后台补齐，不再同步等 10~20 秒
+                    _refresh_trend_async(code)
                 if not navs or len(navs) < 2:
-                    self._send(*_json_response({"ok": True, "d": [], "v": []}))
+                    self._send(*_json_response({"ok": True, "d": [], "v": [], "partial": True}))
                     return
                 if _months:
                     _series = _calendar_pct_series(navs, _months)
@@ -2230,7 +2261,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         _prev = navs[i - 1]["v"]
                         _cur = navs[i]["v"]
                         vals.append(round((_cur - _prev) / _prev * 100, 2) if _prev else 0.0)
-                self._send(*_json_response({"ok": True, "d": dates, "v": vals, "period": len(dates)}))
+                self._send(*_json_response({"ok": True, "d": dates, "v": vals,
+                                            "period": len(dates), "partial": _partial}))
             except Exception as e:
                 self._send(*_json_response({"ok": False, "error": str(e)}, 500))
             return
@@ -3265,6 +3297,38 @@ def _background_refresh_recommend_cache():
                     _fetch_stock_quotes_batch(_all_sina)
         except Exception:
             log.warning("启动预热: 自选行情预取失败", exc_info=True)
+        # 2b. 自选走势图：把近三年净值补齐到 SQLite（后台做，点走势图不再等 38 页）
+        try:
+            _nav_codes: list[str] = []
+            _fl_path = os.path.join(_PROJECT_ROOT, "data", "fund_list.json")
+            if os.path.exists(_fl_path):
+                with open(_fl_path, encoding="utf-8") as _f:
+                    _nav_codes = [x.get("code") for x in json.load(_f) if x.get("code")]
+
+            def _warm_self_navs():
+                from fund_watch import _fetch_nav_from_lsjz
+                _today = datetime.date.today().isoformat()
+
+                def _one(_c):
+                    try:
+                        _e = _get_fund_trend_entry(_c)
+                        if (_e and _e.get("date") == _today
+                                and len(_e.get("navs") or []) >= 750):
+                            return
+                        _navs = _fetch_nav_from_lsjz(_c, max_pages=38)
+                        if _navs:
+                            _set_fund_trend_navs(_c, _navs)
+                    except Exception:
+                        pass
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as _ne:
+                    list(_ne.map(_one, _nav_codes))
+                log.info("启动预热: 自选走势图净值已补齐 %d 只", len(_nav_codes))
+
+            if _nav_codes:
+                threading.Thread(target=_warm_self_navs, name="warm-self-navs", daemon=True).start()
+        except Exception:
+            log.warning("启动预热: 自选走势图净值预取失败", exc_info=True)
         # 3. 预热推荐表缓存（读文件渲染，快）
         from fund_render import _web_rich_recommend_table, _load_saved_recommend_data
         _saved = _load_saved_recommend_data()

@@ -4437,7 +4437,11 @@ function switchTrendRange(btn, months) {
     .then(function(d){
       if (!d.ok) { if (tip) { tip.textContent = '\u83b7\u53d6\u5931\u8d25\uff1a' + (d.error || ''); tip.style.color = '#e0a030'; } return; }
       if (!d.d || !d.v || d.v.length < 2) { if (tip) tip.textContent = '\u6570\u636e\u4e0d\u8db3'; return; }
-      if (tip) { tip.textContent = '\u8fd1 ' + d.period + ' \u4e2a\u4ea4\u6613\u65e5'; tip.style.color = '#666'; }
+      if (tip) {
+        tip.textContent = '\u8fd1 ' + d.period + ' \u4e2a\u4ea4\u6613\u65e5' +
+          (d.partial ? ' \u00b7 \u672c\u5730\u6570\u636e\u8865\u9f50\u4e2d\uff0c\u7a0d\u540e\u91cd\u5f00\u66f4\u65b0' : '');
+        tip.style.color = d.partial ? '#e0a030' : '#666';
+      }
       _renderTrend(d.d, d.v);
     })
     .catch(function(){ if (tip) { tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; tip.style.color = '#e0a030'; } });

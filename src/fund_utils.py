@@ -338,8 +338,12 @@ def _get_fund_trend_entry(code: str) -> dict | None:
         return None
 
 
-def _get_fund_trend_navs(code: str) -> list | None:
-    """读取当天净值走势缓存，返回 [{d,v}] 或 None（无缓存/已过期）"""
+def _get_fund_trend_navs(code: str, allow_stale: bool = False) -> list | None:
+    """读取净值走势缓存，返回 [{d,v}] 或 None。
+
+    allow_stale=True 时即使缓存日期不是今天也返回（走势图先秒开，后台再补最新）；
+    评分/推荐仍用默认 False，避免拿旧净值当当天数据。
+    """
     # 优先 SQLite 单行查询（快，不必全量加载）
     try:
         if _trend_migrate_from_json() and os.path.exists(_TREND_CACHE_PATH):
@@ -348,7 +352,7 @@ def _get_fund_trend_navs(code: str) -> list | None:
             _conn.close()
             if _row:
                 today = datetime.datetime.now().strftime("%Y-%m-%d")
-                if _row[0] == today:
+                if _row[0] == today or (allow_stale and _row[1]):
                     try:
                         return [{"d": d, "v": v} for d, v in json.loads(_row[1])]
                     except Exception:
@@ -358,7 +362,7 @@ def _get_fund_trend_navs(code: str) -> list | None:
         pass
     entry = _load_fund_trend_cache().get(code)
     today = datetime.datetime.now().strftime("%Y-%m-%d")
-    if entry and entry.get("date") == today and entry.get("navs"):
+    if entry and entry.get("navs") and (entry.get("date") == today or allow_stale):
         return [{"d": d, "v": v} for d, v in entry["navs"]]
     return None
 
