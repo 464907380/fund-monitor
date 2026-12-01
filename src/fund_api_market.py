@@ -137,8 +137,8 @@ def _kline_cache_ttl() -> float:
 
 
 def api_market_indices() -> dict:
-    """大盘指数实时行情（新浪，带短缓存）"""
-    return _market_cached("indices", 15, _api_market_indices_impl)
+    """大盘指数实时行情（新浪，带 3 秒短缓存；前端 5 秒轮询）"""
+    return _market_cached("indices", 3, _api_market_indices_impl)
 
 
 def _api_market_indices_impl() -> dict:

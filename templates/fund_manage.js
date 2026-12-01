@@ -693,7 +693,9 @@ var _latestMarketIndices = [];
 var _latestMarketIsTrading = false;
 var _marketCloseDate = '';
 var _marketCloseFetches = 0;
+var _marketIndicesInFlight = false;
 function loadMarketIndices() {
+  if (_marketIndicesInFlight) return;  // 5秒轮询时避免上一次请求未返回又叠加
   var _now = new Date();
   var _nowH = _now.getHours();
   var _afterClose = _nowH >= 15;
@@ -715,6 +717,7 @@ function loadMarketIndices() {
     }
   }
   var requestSeq = ++_marketIndicesRequestSeq;
+  _marketIndicesInFlight = true;
   fetch(API + '/api/market-indices?_t=' + Date.now()).then(function(r){ return r.json(); }).then(function(d){
     if (requestSeq !== _marketIndicesRequestSeq) return;
     if (!d.ok || !d.indices || !d.indices.length) { return; }  // 单次失败保留现有看板，避免折线图/看板消失
@@ -776,7 +779,7 @@ function loadMarketIndices() {
     _paintMarketKlines();
     _syncMarketTrendWithLiveIndices();
     _refreshOpenMarketTrend();
-  }).catch(function(){});
+  }).catch(function(){}).finally(function(){ _marketIndicesInFlight = false; });
 }
 /** 渲染大盘分时折线图 */
 var _marketTrendData = [];
@@ -1231,7 +1234,7 @@ _renderMarketKlines();
     // 从服务端恢复偏好设置
     _loadPrefs();
     if (_isTradingTime) {
-      _marketTimer = setInterval(loadMarketIndices, 30000);   // 大盘涨跌(指数) 30s 更新
+      _marketTimer = setInterval(loadMarketIndices, 5000);    // 大盘涨跌(指数) 5s 更新
       // 分时折线 30s；30日K线低频(5分钟)即可，避免频繁请求
       setInterval(_renderMarketSparklines, 30000);
       setInterval(_renderMarketKlines, 300000);
@@ -1239,7 +1242,7 @@ _renderMarketKlines();
       setTimeout(function(){
         _isTradingTime = true;
         loadMarketIndices();
-        _marketTimer = setInterval(loadMarketIndices, 30000);
+        _marketTimer = setInterval(loadMarketIndices, 5000);
         setInterval(_renderMarketSparklines, 30000);
         setInterval(_renderMarketKlines, 300000);
       }, d.next_check_seconds * 1000);
@@ -4446,4 +4449,5 @@ function switchTrendRange(btn, months) {
     })
     .catch(function(){ if (tip) { tip.textContent = '\u8bf7\u6c42\u5931\u8d25'; tip.style.color = '#e0a030'; } });
 }
+
 
