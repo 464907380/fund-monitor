@@ -1925,6 +1925,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(*_json_response({"ok": True, "date": "", "results": []}))
             return
 
+        if parsed.path == "/api/score-curves":
+            """各评分维度的分段曲线，供评分明细弹窗标记当前位置。"""
+            try:
+                from fund_scoring import get_score_curves
+                self._send(*_json_response({"ok": True, "curves": get_score_curves()}))
+            except Exception as e:
+                self._send(*_json_response({"ok": False, "error": str(e)}, 500))
+            return
+
         if parsed.path == "/api/fund-table":
             """为自选基金生成完整数据富表格（含评分）—— 并行拉取数据"""
             _trigger_settle_estimates()  # 后台结算估算误差（幂等）

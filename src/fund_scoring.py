@@ -208,6 +208,8 @@ _DIM_VALUE_KEYS: dict[str, str] = {
 
 # 维度名称 → 实际取数 key（窗口维度按 lookback 动态，如 最大回撤→max_dd_1y；未配置时回退 _DIM_VALUE_KEYS）
 _DIM_DATA_KEYS: dict[str, str] = {}
+# 维度名称 → 评分曲线 key（通常与维度 key 相同，窗口维度仍用原始 key）
+_DIM_CURVE_KEYS: dict[str, str] = {}
 
 _DEFAULT_DIMS: list[tuple[str, Callable, float, str]] = [
     ("近1年收益",    _SCORE_FUNCS["y1"],             0.10, "最近一年的表现，反映基金近期赚钱能力"),
@@ -244,6 +246,7 @@ def _load_score_dims() -> list[tuple[str, Callable, float, str]]:
         return _DEFAULT_DIMS
     result = []
     _new_data_keys: dict[str, str] = {}
+    _new_curve_keys: dict[str, str] = {}
     for d in cfg_dims:
         if not d.get("enabled", True):
             continue
@@ -272,6 +275,7 @@ def _load_score_dims() -> list[tuple[str, Callable, float, str]]:
         if func and weight > 0:
             result.append((name, func, weight, desc))
             _new_data_keys[name] = data_key
+            _new_curve_keys[name] = key
     if not result:
         log.warning("筛选后无有效评分维度，使用内置默认值（共 %d 维）", len(_DEFAULT_DIMS))
         return _DEFAULT_DIMS
@@ -280,6 +284,7 @@ def _load_score_dims() -> list[tuple[str, Callable, float, str]]:
         result = [(n, f, w/total, d) for n,f,w,d in result]
     log.info("评分维度加载完成：%d 维（来源：config.json）", len(result))
     globals()["_DIM_DATA_KEYS"] = _new_data_keys
+    globals()["_DIM_CURVE_KEYS"] = _new_curve_keys
     return result
 
 
@@ -303,6 +308,24 @@ def _calc_score(d: dict) -> float:
             total += s * weight
         weight_sum += weight
     return round(total / weight_sum, 1) if weight_sum > 0 else 0.0
+
+
+def get_score_curves() -> dict[str, dict]:
+    """返回各评分维度的曲线点和说明，供前端明细弹窗画分位点。"""
+    out: dict[str, dict] = {}
+    for name, _fn, _weight, _desc in SCORE_DIMS:
+        key = _DIM_CURVE_KEYS.get(name) or _DIM_DATA_KEYS.get(name) or ""
+        if key and key not in _DIM_CURVES and key not in _DEFAULT_CURVES:
+            # 窗口维度的数据 key 可能是 max_dd_1y，曲线仍用 max_dd
+            for _suffix in ("_1y", "_2y", "_3y"):
+                if key.endswith(_suffix):
+                    key = key[:-len(_suffix)]
+                    break
+        curve = _DIM_CURVES.get(key) or _DEFAULT_CURVES.get(key) or {}
+        pts = curve.get("points") or []
+        if len(pts) >= 2:
+            out[name] = {"points": pts, "desc": curve.get("desc", _desc), "key": key}
+    return out
 
 
 def calc_score_detail(d: dict) -> tuple[float, list[tuple[str, float | None, float, object, str]], float]:

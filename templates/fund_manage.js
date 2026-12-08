@@ -1225,6 +1225,7 @@ function showMarketTrend(idx) {
 
 // ── 大盘看板：页面加载立即拉取行情，再检测交易时间决定是否开启定时刷新 ──
 loadMarketIndices();
+_loadScoreCurves();  // 预取评分曲线，评分明细弹窗直接可用
 // 大盘30日K线：页面加载立即渲染（非交易时段也显示最近30日；交易时段再定时刷新）
 _renderMarketKlines();
 (function _initMarketTimer() {
@@ -2647,7 +2648,60 @@ async function runRecommendFromFilter() {
   }
 }
 
+var _scoreCurves = null;
+var _scoreCurvesLoading = false;
+var _scoreCurvesWaiters = [];
+function _loadScoreCurves(cb) {
+  if (_scoreCurves !== null) { if (cb) cb(); return; }
+  if (cb) _scoreCurvesWaiters.push(cb);
+  if (_scoreCurvesLoading) return;
+  _scoreCurvesLoading = true;
+  fetch(API + '/api/score-curves').then(function(r){ return r.json(); }).then(function(d){
+    _scoreCurves = (d && d.ok && d.curves) ? d.curves : {};
+  }).catch(function(){ _scoreCurves = {}; }).finally(function(){
+    _scoreCurvesLoading = false;
+    var ws = _scoreCurvesWaiters; _scoreCurvesWaiters = [];
+    ws.forEach(function(f){ try { f(); } catch(e) {} });
+  });
+}
+
+function _scoreCurveSvg(item) {
+  var curve = _scoreCurves && _scoreCurves[item[0]];
+  if (!curve || !curve.points || curve.points.length < 2) {
+    return '<span style="color:#555;">-</span>';
+  }
+  var pts = curve.points;
+  var xs = pts.map(function(p){ return Number(p[0]); });
+  var ys = pts.map(function(p){ return Number(p[1]); });
+  var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+  var raw = item[3];
+  if (typeof raw === 'string') raw = parseFloat(raw.replace('%','').replace('+',''));
+  raw = Number(raw);
+  var hasVal = isFinite(raw);
+  var score = Number(item[1]);
+  if (!isFinite(score)) score = 50;
+  var w = 132, h = 34, pad = 3;
+  var spanX = (maxX - minX) || 1;
+  var sx = function(v){ return pad + Math.max(0, Math.min(1, (v - minX) / spanX)) * (w - pad * 2); };
+  var sy = function(v){ return h - pad - Math.max(0, Math.min(100, v)) / 100 * (h - pad * 2); };
+  var poly = pts.map(function(p){ return sx(Number(p[0])).toFixed(1) + ',' + sy(Number(p[1])).toFixed(1); }).join(' ');
+  var out = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" style="display:block;overflow:visible;">'
+    + '<line x1="' + pad + '" y1="' + sy(50).toFixed(1) + '" x2="' + (w-pad) + '" y2="' + sy(50).toFixed(1) + '" stroke="#444" stroke-width="1" stroke-dasharray="2,2"/>'
+    + '<polyline fill="none" stroke="#42a5f5" stroke-width="1.5" points="' + poly + '"/>';
+  if (hasVal) {
+    var px = sx(raw), py = sy(score);
+    out += '<line x1="' + px.toFixed(1) + '" y1="' + pad + '" x2="' + px.toFixed(1) + '" y2="' + (h-pad) + '" stroke="#ffb74d" stroke-width="1" stroke-dasharray="2,2"/>'
+      + '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="3" fill="#ffb74d" stroke="#1a1a1a" stroke-width="1"/>';
+  }
+  out += '</svg>';
+  return '<span title="' + htmlEscape((curve.desc || item[0]) + (hasVal ? '：当前值 ' + raw : '（无原始值）')) + '">' + out + '</span>';
+}
+
 function showScoreDetail(items) {
+  if (_scoreCurves === null) {
+    _loadScoreCurves(function(){ showScoreDetail(items); });
+    return;
+  }
   // 按权重降序排列
   items = items.slice().sort(function(a,b){ return b[2] - a[2]; });
   var html = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;margin:8px 0;font-size:12px;color:#ccc;max-height:80vh;overflow-y:auto;">'
@@ -2662,6 +2716,7 @@ function showScoreDetail(items) {
   html += '<table style="width:100%;border-collapse:collapse;font-size:11px;">'
     + '<thead><tr style="background:#2a2a2a;"><th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #444;">\u7ef4\u5ea6</th>'
     + '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #444;">\u503c</th>'
+    + '<th style="padding:4px 6px;text-align:center;color:#888;border-bottom:1px solid #444;">\u8bc4\u5206\u66f2\u7ebf</th>'
     + '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #444;">\u5f97\u5206</th>'
     + '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #444;">\u6743\u91cd</th>'
     + '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #444;">\u8d21\u732e</th></tr></thead><tbody>';
@@ -2673,11 +2728,13 @@ function showScoreDetail(items) {
     var scoreColor = isNull ? '#ffa726' : (score >= 80 ? '#66bb6a' : score >= 40 ? '#ffa726' : '#ef5350');
     html += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:' + (isNull ? '#888' : '#e0e0e0') + ';cursor:help;" title="' + (item[4] || name) + '">' + name + (isNull ? ' <span style="color:#555;">(中性)</span>' : '') + '</td>'
       + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + (isNull ? '#555' : '#888') + ';">' + valStr + '</td>'
+      + '<td style="padding:2px 4px;text-align:center;border-bottom:1px solid #333;">' + _scoreCurveSvg(item) + '</td>'
       + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + scoreColor + ';">' + (isNull ? '50.0' : score.toFixed(1)) + '</td>'
       + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + (weight * 100).toFixed(0) + '%</td>'
       + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + contrib.toFixed(1) + '</td></tr>';
   });
   html += '<tr><td style="padding:4px 6px;border-top:1px solid #555;color:#888;" colspan="2">\u5408\u8ba1</td>'
+    + '<td style="border-top:1px solid #555;"></td>'
     + '<td style="padding:4px 6px;text-align:right;border-top:1px solid #555;font-family:Consolas;font-weight:600;color:#66bb6a;">' + normTotal + '</td>'
     + '<td style="padding:4px 6px;text-align:right;border-top:1px solid #555;font-family:Consolas;color:#888;">' + (weightSum * 100).toFixed(0) + '%</td>'
     + '<td style="padding:4px 6px;text-align:right;border-top:1px solid #555;font-family:Consolas;color:#888;">' + total.toFixed(1) + '</td></tr>'
@@ -2692,7 +2749,7 @@ function showScoreDetail(items) {
   el.innerHTML = html;
   var btn = document.getElementById("__closeScoreBtn");
   if (btn) btn.onclick = function(){ el.style.display = "none"; };
-  el.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999;max-width:520px;width:90%;max-height:90vh;overflow-y:auto;";
+  el.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999;max-width:760px;width:94%;max-height:90vh;overflow-y:auto;";
 }
 
 function showEstError(code) {
