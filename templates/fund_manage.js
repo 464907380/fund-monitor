@@ -4409,7 +4409,9 @@ function _renderIntraday(d) {
   if (tip) {
     var cov = (typeof d.coverage === 'number') ? d.coverage.toFixed(1) : '--';
     var txt;
-    if (d.source === 'index') {
+    if (d.source === 'exchange') {
+      txt = (d.date || '') + ' \u00b7 \u6309\u4ea4\u6613\u6240\u5b9e\u65f6\u4ef7\u683c\uff08\u975e\u57fa\u91d1\u51c0\u503c\uff09';
+    } else if (d.source === 'index') {
       txt = (d.date || '') + ' \u00b7 \u6309\u8ddf\u8e2a\u6307\u6570\u4f30\u7b97\uff08\u975e\u6301\u4ed3\u4f30\u7b97\uff09';
     } else {
       txt = (d.date || '') + ' \u00b7 \u524d\u5341\u5927\u6301\u4ed3\u8986\u76d6\u7387 ' + cov + '% \u00b7 \u4f30\u7b97\u4ec5\u4f9b\u53c2\u8003';

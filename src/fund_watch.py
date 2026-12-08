@@ -202,6 +202,75 @@ def _estimate_etf_index(code: str) -> float | None:
         return None
 
 
+# ── 场内基金（ETF/LOF）：用交易所实时价格计算涨跌，而不是基金净值/持仓估算 ──
+_EXCHANGE_QUOTE_CACHE: dict[str, tuple[float, float]] = {}
+_EXCHANGE_QUOTE_LOCK = threading.Lock()
+_EXCHANGE_TTL = 5.0
+
+
+def _is_exchange_fund(code: str) -> bool:
+    """6 位场内基金代码：沪市 51/56/58、深市 15/16（ETF/LOF）。"""
+    return bool(re.fullmatch(r"\d{6}", code or "")) and code.startswith(
+        ("50", "51", "56", "58", "15", "16"))
+
+
+def _exchange_symbol(code: str) -> str:
+    return ("sz" if code.startswith(("15", "16")) else "sh") + code
+
+
+def _fetch_exchange_quotes(codes: list[str]) -> dict[str, float]:
+    """批量取场内基金实时涨跌（新浪行情，5 秒缓存）。返回 {code: pct}。"""
+    now = time.time()
+    out: dict[str, float] = {}
+    miss: list[str] = []
+    with _EXCHANGE_QUOTE_LOCK:
+        for c in codes:
+            item = _EXCHANGE_QUOTE_CACHE.get(c)
+            if item and now - item[0] < _EXCHANGE_TTL:
+                out[c] = item[1]
+            else:
+                miss.append(c)
+    if not miss:
+        return out
+    try:
+        import urllib.request as _ur
+        syms = ",".join(_exchange_symbol(c) for c in miss)
+        _req = _ur.Request(f"https://hq.sinajs.cn/list={syms}",
+                           headers={"User-Agent": "Mozilla/5.0",
+                                    "Referer": "https://finance.sina.com.cn"})
+        with _ur.urlopen(_req, timeout=6) as _r:
+            text = _r.read().decode("gbk", errors="ignore")
+        for line in text.strip().split("\n"):
+            m = re.search(r"hq_str_(\w+)=\"([^\"]*)\"", line)
+            if not m:
+                continue
+            sym, fields_s = m.group(1), m.group(2)
+            fields = fields_s.split(",")
+            if len(fields) < 4 or not fields[2] or not fields[3]:
+                continue
+            code = sym[2:]
+            try:
+                prev = float(fields[2])
+                cur = float(fields[3])
+            except ValueError:
+                continue
+            if prev:
+                pct = round((cur - prev) / prev * 100, 2)
+                out[code] = pct
+                with _EXCHANGE_QUOTE_LOCK:
+                    _EXCHANGE_QUOTE_CACHE[code] = (time.time(), pct)
+    except Exception:
+        pass
+    return out
+
+
+def _estimate_exchange_fund(code: str) -> float | None:
+    """单只场内基金实时涨跌；非场内/取不到返回 None。"""
+    if not _is_exchange_fund(code):
+        return None
+    return _fetch_exchange_quotes([code]).get(code)
+
+
 def _record_etf_index_estimate(code: str) -> None:
     """收盘后记录一次指数估算，供“估算 vs 实际净值”误差历史使用。"""
     try:
@@ -226,6 +295,15 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
     today_str = now.strftime("%Y-%m-%d")
     is_trading = is_trading_day(now.date())
     after_market = now.hour >= 15
+
+    # 场内 ETF/LOF：交易时段直接用交易所实时价格涨跌（与行情软件一致）
+    if is_trading and not after_market and (9, 30) <= (now.hour, now.minute) < (15, 0):
+        try:
+            _ex = _estimate_exchange_fund(code)
+            if _ex is not None:
+                return (_ex, "exchange")
+        except Exception:
+            pass
 
     # 收盘后：实际净值固定值，命中当天缓存直接返回（避免重启后首屏每只实时请求 LSJZ）
     if after_market:

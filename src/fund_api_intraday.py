@@ -501,8 +501,9 @@ def _base_nav(code: str, target_date: str) -> tuple[float | None, str, float | N
 # 主流程
 # ═══════════════════════════════════════════════
 
-def _build_index_intraday(code: str, name: str, symbol: str, target: str) -> dict | None:
-    """ETF 联接基金：用跟踪指数的 5 分钟 K 线合成当日估算曲线。"""
+def _build_index_intraday(code: str, name: str, symbol: str, target: str,
+                          source: str = "index", use_actual: bool = True) -> dict | None:
+    """用指数/场内 ETF 的 5 分钟 K 线合成当日走势（ETF联接指数或场内实时价）。"""
     try:
         bars, stale = _get_a_bars(symbol)
         if not bars:
@@ -524,14 +525,17 @@ def _build_index_intraday(code: str, name: str, symbol: str, target: str) -> dic
         if len(points) < 2:
             return None
         base_nav, base_date, actual_pct = _base_nav(code, target)
-        if actual_pct is not None:
+        if use_actual and actual_pct is not None:
             points[-1]["pct"] = round(float(actual_pct), 3)
         if base_nav:
             for point in points:
                 point["nav"] = round(base_nav * (1 + point["pct"] / 100), 4)
-        warnings = ["ETF联接基金：按跟踪指数估算，不是持仓估算"]
+        if source == "exchange":
+            warnings = ["场内基金：按交易所实时价格估算，不是基金净值"]
+        else:
+            warnings = ["ETF联接基金：按跟踪指数估算，不是持仓估算"]
         if stale:
-            warnings.append("指数行情来自缓存，可能延迟")
+            warnings.append("行情来自缓存，可能延迟")
         return {
             "ok": True,
             "code": code,
@@ -548,7 +552,7 @@ def _build_index_intraday(code: str, name: str, symbol: str, target: str) -> dic
             "is_trading": target == _now().strftime("%Y-%m-%d") and _is_trading_time_now(),
             "stale": stale,
             "warning": "；".join(warnings),
-            "source": "index",
+            "source": source,
             "tracking_index": symbol,
             "updated_at": _now().strftime("%Y-%m-%d %H:%M:%S"),
         }
@@ -559,6 +563,17 @@ def _build_index_intraday(code: str, name: str, symbol: str, target: str) -> dic
 def _build_intraday(code: str, target_date: str | None = None) -> dict:
     now = _now()
     today = now.date().isoformat()
+    # 场内 ETF/LOF：直接用交易所 5 分钟价格走势，不走持仓/指数估算
+    try:
+        from fund_watch import _is_exchange_fund, _exchange_symbol
+        if _is_exchange_fund(code):
+            _ex_data = _build_index_intraday(
+                code, _get_fund_name(code), _exchange_symbol(code),
+                target_date or today, source="exchange", use_actual=False)
+            if _ex_data is not None:
+                return _ex_data
+    except Exception:
+        pass
     holds = _prepare_holdings(code)
     supported = [h for h in holds if h["supported"]]
     if not supported:
