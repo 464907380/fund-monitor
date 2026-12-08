@@ -2687,43 +2687,38 @@ function _scoreCurveSvg(item) {
   var xMin = Math.min.apply(null, xs), xMax = Math.max.apply(null, xs);
   if (hasVal) { xMin = Math.min(xMin, raw); xMax = Math.max(xMax, raw); }
   if (xMax === xMin) xMax = xMin + 1;
-  var W = 330, H = 98, padL = 32, padR = 10, padT = 12, padB = 20;
+  // 紧凑版：控制在 210×36，15 个维度尽量一屏显示；详细数值看「值/得分」列或悬停提示
+  var W = 210, H = 36, padL = 24, padR = 6, padT = 4, padB = 12;
   function sx(v){ return padL + (v - xMin) / (xMax - xMin) * (W - padL - padR); }
   function sy(v){ return H - padB - Math.max(0, Math.min(100, v)) / 100 * (H - padT - padB); }
   var grid = '';
-  [0, 25, 50, 75, 100].forEach(function(g){
+  [0, 50, 100].forEach(function(g){
     var y = sy(g);
-    grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W-padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>'
-      + '<text x="' + (padL-4) + '" y="' + (y+2.5).toFixed(1) + '" text-anchor="end" font-size="8" fill="#666" font-family="Consolas">' + g + '</text>';
+    grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W-padR) + '" y2="' + y.toFixed(1) + '" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>'
+      + '<text x="' + (padL-2) + '" y="' + (y+2).toFixed(1) + '" text-anchor="end" font-size="6.5" fill="#666" font-family="Consolas">' + g + '</text>';
   });
   var poly = pts.map(function(p){ return sx(p[0]).toFixed(1) + ',' + sy(p[1]).toFixed(1); }).join(' ');
   var dots = pts.map(function(p){
-    return '<circle cx="' + sx(p[0]).toFixed(1) + '" cy="' + sy(p[1]).toFixed(1) + '" r="2" fill="#42a5f5" stroke="#1a1a1a" stroke-width="0.5"><title>' + htmlEscape(p[0] + ' → ' + p[1] + '分') + '</title></circle>';
+    return '<circle cx="' + sx(p[0]).toFixed(1) + '" cy="' + sy(p[1]).toFixed(1) + '" r="1.6" fill="#42a5f5" stroke="#1a1a1a" stroke-width="0.4"><title>' + htmlEscape(p[0] + ' → ' + p[1] + '分') + '</title></circle>';
   }).join('');
-  // 每个断点都标原始值（与评分维度表的曲线预览一致）
+  // 每个断点标原始值（与评分维度表的曲线预览一致）
   var xlabels = pts.map(function(p, i){
     var anchor = i === 0 ? 'start' : (i === pts.length-1 ? 'end' : 'middle');
-    return '<text x="' + sx(p[0]).toFixed(1) + '" y="' + (H-5) + '" text-anchor="' + anchor + '" font-size="7.5" fill="#888" font-family="Consolas">' + htmlEscape(p[0]) + '</text>';
+    return '<text x="' + sx(p[0]).toFixed(1) + '" y="' + (H-2) + '" text-anchor="' + anchor + '" font-size="6.5" fill="#888" font-family="Consolas">' + htmlEscape(p[0]) + '</text>';
   }).join('');
   var out = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="display:block;width:100%;max-width:' + W + 'px;">'
-    + '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="rgba(0,0,0,0.22)" rx="4"/>'
+    + '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="rgba(0,0,0,0.18)" rx="3"/>'
     + grid
-    + '<text x="4" y="' + (padT+7) + '" font-size="8" fill="#666">得分</text>'
-    + '<text x="4" y="' + (H-5) + '" font-size="8" fill="#666">原始值</text>'
-    + '<polyline fill="none" stroke="#42a5f5" stroke-width="1.8" stroke-linejoin="round" points="' + poly + '"/>'
+    + '<polyline fill="none" stroke="#42a5f5" stroke-width="1.4" stroke-linejoin="round" points="' + poly + '"/>'
     + dots;
   if (hasVal) {
     var px = sx(raw), py = sy(score);
-    var labelX = Math.max(padL + 28, Math.min(W - padR - 28, px));
-    out += '<line x1="' + px.toFixed(1) + '" y1="' + padT + '" x2="' + px.toFixed(1) + '" y2="' + (H-padB) + '" stroke="#ffb74d" stroke-width="1" stroke-dasharray="3,2"/>'
-      + '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="4" fill="#ffb74d" stroke="#1a1a1a" stroke-width="1"/>'
-      + '<text x="' + labelX.toFixed(1) + '" y="9" text-anchor="middle" font-size="8.5" fill="#ffb74d">当前 ' + htmlEscape(rawText) + ' → ' + score.toFixed(1) + '分</text>';
-  } else {
-    out += '<text x="' + (padL+4) + '" y="9" font-size="8.5" fill="#888">无原始值（按中性 50 分）</text>';
+    out += '<line x1="' + px.toFixed(1) + '" y1="' + padT + '" x2="' + px.toFixed(1) + '" y2="' + (H-padB) + '" stroke="#ffb74d" stroke-width="0.9" stroke-dasharray="2,2"/>'
+      + '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="3" fill="#ffb74d" stroke="#1a1a1a" stroke-width="0.8"><title>当前 ' + htmlEscape(rawText) + ' → ' + score.toFixed(1) + '分</title></circle>';
   }
   xlabels += '</svg>';
   out += xlabels;
-  return '<div title="' + htmlEscape((curve.desc || item[0]) + '：横轴原始值，纵轴得分') + '">' + out + '</div>';
+  return '<div title="' + htmlEscape((curve.desc || item[0]) + '：横轴原始值，纵轴得分' + (hasVal ? '；当前 ' + rawText + ' → ' + score.toFixed(1) + '分' : '；无原始值')) + '">' + out + '</div>';
 }
 
 function showScoreDetail(items) {
@@ -2733,8 +2728,8 @@ function showScoreDetail(items) {
   }
   // 按权重降序排列
   items = items.slice().sort(function(a,b){ return b[2] - a[2]; });
-  var html = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:16px;margin:8px 0;font-size:12px;color:#ccc;max-height:80vh;overflow-y:auto;">'
-    + '<div style="font-size:13px;font-weight:600;color:#e0e0e0;margin-bottom:10px;">\u7ef4\u5ea6\u8bc4\u5206\u660e\u7ec6</div>';
+  var html = '<div style="background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:10px;margin:8px 0;font-size:11px;color:#ccc;max-height:96vh;overflow-y:auto;">'
+    + '<div style="font-size:13px;font-weight:600;color:#e0e0e0;margin-bottom:6px;">\u7ef4\u5ea6\u8bc4\u5206\u660e\u7ec6</div>';
   var total = 0, weightSum = 0;
   items.forEach(function(item){
     var weight = item[2], value = item[3], score = item[1];
@@ -2742,7 +2737,7 @@ function showScoreDetail(items) {
     total += contrib; weightSum += weight;
   });
   var normTotal = weightSum > 0 ? (total / weightSum).toFixed(1) : '0.0';
-  html += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:11px;">'
+  html += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:10.5px;">'
     + '<thead><tr style="background:#2a2a2a;"><th style="padding:4px 6px;text-align:left;color:#888;border-bottom:1px solid #444;">\u7ef4\u5ea6</th>'
     + '<th style="padding:4px 6px;text-align:right;color:#888;border-bottom:1px solid #444;">\u503c</th>'
     + '<th style="padding:4px 6px;text-align:center;color:#888;border-bottom:1px solid #444;white-space:nowrap;">\u8bc4\u5206\u66f2\u7ebf <span style="color:#555;font-weight:400;">(\u6a2a\u8f74\u539f\u59cb\u503c / \u7eb5\u8f74\u5f97\u5206)</span></th>'
@@ -2755,12 +2750,12 @@ function showScoreDetail(items) {
     var contrib = isNull ? 50 * weight : score * weight;
     var valStr = isNull ? '-' : (typeof value === 'number' ? value.toFixed(2) : value);
     var scoreColor = isNull ? '#ffa726' : (score >= 80 ? '#66bb6a' : score >= 40 ? '#ffa726' : '#ef5350');
-    html += '<tr><td style="padding:3px 6px;border-bottom:1px solid #333;color:' + (isNull ? '#888' : '#e0e0e0') + ';cursor:help;" title="' + (item[4] || name) + '">' + name + (isNull ? ' <span style="color:#555;">(中性)</span>' : '') + '</td>'
-      + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + (isNull ? '#555' : '#888') + ';">' + valStr + '</td>'
-      + '<td style="padding:2px 4px;text-align:center;border-bottom:1px solid #333;">' + _scoreCurveSvg(item) + '</td>'
-      + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + scoreColor + ';">' + (isNull ? '50.0' : score.toFixed(1)) + '</td>'
-      + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + (weight * 100).toFixed(0) + '%</td>'
-      + '<td style="padding:3px 6px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + contrib.toFixed(1) + '</td></tr>';
+    html += '<tr><td style="padding:2px 4px;border-bottom:1px solid #333;color:' + (isNull ? '#888' : '#e0e0e0') + ';cursor:help;" title="' + (item[4] || name) + '">' + name + (isNull ? ' <span style="color:#555;">(中性)</span>' : '') + '</td>'
+      + '<td style="padding:2px 4px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + (isNull ? '#555' : '#888') + ';">' + valStr + '</td>'
+      + '<td style="padding:1px 2px;text-align:center;border-bottom:1px solid #333;">' + _scoreCurveSvg(item) + '</td>'
+      + '<td style="padding:2px 4px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:' + scoreColor + ';">' + (isNull ? '50.0' : score.toFixed(1)) + '</td>'
+      + '<td style="padding:2px 4px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + (weight * 100).toFixed(0) + '%</td>'
+      + '<td style="padding:2px 4px;text-align:right;border-bottom:1px solid #333;font-family:Consolas;color:#888;">' + contrib.toFixed(1) + '</td></tr>';
   });
   html += '<tr><td style="padding:4px 6px;border-top:1px solid #555;color:#888;" colspan="2">\u5408\u8ba1</td>'
     + '<td style="border-top:1px solid #555;"></td>'
@@ -2778,7 +2773,7 @@ function showScoreDetail(items) {
   el.innerHTML = html;
   var btn = document.getElementById("__closeScoreBtn");
   if (btn) btn.onclick = function(){ el.style.display = "none"; };
-  el.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999;max-width:1040px;width:96%;max-height:90vh;overflow-y:auto;";
+  el.style.cssText = "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999;max-width:1040px;width:96%;max-height:96vh;overflow-y:auto;";
 }
 
 function showEstError(code) {
