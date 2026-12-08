@@ -454,6 +454,44 @@ def _refresh_trend_async(code: str) -> None:
     threading.Thread(target=_worker, name=f"fund-trend-{code}", daemon=True).start()
 
 
+_EXCHANGE_TREND_MEM: dict[str, tuple[float, list]] = {}
+_EXCHANGE_TREND_LOCK = threading.Lock()
+
+
+def _exchange_price_navs(code: str) -> list | None:
+    """场内基金走势用交易所日K收盘价（和行情软件一致），SQLite 长期保存。"""
+    now = time.time()
+    with _EXCHANGE_TREND_LOCK:
+        mem = _EXCHANGE_TREND_MEM.get(code)
+    if mem and now - mem[0] < _TREND_FULL_TTL:
+        return mem[1]
+    from fund_stock_data import get_stock_detail, save_stock_detail
+    entry = get_stock_detail(code, "kline_price")
+    if entry and entry[1]:
+        navs = entry[1]
+        with _EXCHANGE_TREND_LOCK:
+            _EXCHANGE_TREND_MEM[code] = (now, navs)
+        return navs
+    try:
+        from fund_watch import _exchange_symbol
+        from fund_utils import fetch
+        sym = _exchange_symbol(code)
+        url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+               f"CN_MarketData.getKLineData?symbol={sym}&scale=240&ma=no&datalen=1023")
+        raw = fetch(url, timeout=get_timeout("sina_quote", 8))
+        data = json.loads(raw)
+        navs = [{"d": str(p.get("day", ""))[:10], "v": float(p.get("close") or 0)}
+                for p in data if p.get("day") and p.get("close")]
+        if navs:
+            save_stock_detail(code, "kline_price", navs)
+            with _EXCHANGE_TREND_LOCK:
+                _EXCHANGE_TREND_MEM[code] = (now, navs)
+            return navs
+    except Exception:
+        pass
+    return None
+
+
 def _trend_full(code: str, force: bool = False) -> list:
     """获取基金近三年完整净值序列 [{d,v}]：内存 → 本地 SQLite（过期也先用）→ 后台补齐。"""
     now = time.time()
@@ -2253,7 +2291,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 # 自然月窗口需要的历史行数（约21个交易日/月），不足则强制重拉
                 _need_rows = max(days, _months * 21 + 2) if _months else days
-                navs = _trend_full(code)
+                try:
+                    from fund_watch import _is_exchange_fund
+                    _is_ex = _is_exchange_fund(code)
+                except Exception:
+                    _is_ex = False
+                navs = (_exchange_price_navs(code) if _is_ex else None) or _trend_full(code)
                 _partial = len(navs) < _need_rows
                 if _partial:
                     # 本地数据不足：先展示已有部分，后台补齐，不再同步等 10~20 秒

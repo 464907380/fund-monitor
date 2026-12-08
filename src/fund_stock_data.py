@@ -89,6 +89,34 @@ def load_stock_cache() -> dict:
         return {}
 
 
+def get_stock_detail(code: str, kind: str) -> tuple[float, object] | None:
+    """读取单条个股/ETF详情缓存（不加载整库）。"""
+    _db_init()
+    try:
+        conn = _db_conn()
+        row = conn.execute("SELECT ts, data FROM stock_detail WHERE code=? AND kind=?",
+                           (code, kind)).fetchone()
+        conn.close()
+        if row:
+            return float(row[0]), json.loads(row[1])
+    except Exception:
+        pass
+    return None
+
+
+def save_stock_detail(code: str, kind: str, data: object) -> None:
+    """写入单条个股/ETF详情缓存。"""
+    _db_init()
+    try:
+        conn = _db_conn()
+        conn.execute("INSERT OR REPLACE INTO stock_detail(code, kind, ts, data) VALUES (?,?,?,?)",
+                     (code, kind, time.time(), json.dumps(data, ensure_ascii=False)))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
 def save_stock_cache(cache: dict) -> None:
     """把内存个股详情缓存合并写入 SQLite（upsert，长期保存不裁剪）"""
     _db_init()

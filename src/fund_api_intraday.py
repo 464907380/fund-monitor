@@ -567,9 +567,20 @@ def _build_intraday(code: str, target_date: str | None = None) -> dict:
     try:
         from fund_watch import _is_exchange_fund, _exchange_symbol
         if _is_exchange_fund(code):
+            _sym = _exchange_symbol(code)
+            _bars, _ = _get_a_bars(_sym)
+            _dates = sorted({b["d"] for b in _bars if b.get("d")}) if _bars else []
+            if target_date:
+                _target = str(target_date)
+            elif today in _dates and now.time() >= datetime.time(9, 35):
+                _target = today
+            elif _dates:
+                _target = _dates[-1]  # 凌晨/周末看最近一个交易日，而不是空白的“今天”
+            else:
+                _target = today
             _ex_data = _build_index_intraday(
-                code, _get_fund_name(code), _exchange_symbol(code),
-                target_date or today, source="exchange", use_actual=False)
+                code, _get_fund_name(code), _sym, _target,
+                source="exchange", use_actual=False)
             if _ex_data is not None:
                 return _ex_data
     except Exception:

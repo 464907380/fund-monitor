@@ -24,6 +24,13 @@ _RECOMMEND_RESULT_FILE = os.path.join(HISTORY_DIR, ".fund_recommend_result.json"
 def _est_err_badge(code: str) -> str:
     """估算差异图标：好坏与大小都基于总体误差（累计 Σerr=“总共好/差多少”，正=实际总体好于估算）。
     勾✓=好、叉✗=差；颜色=|累计误差|分档(绿<1%/黄1~3%/红>3%)。纯展示，点击由涨跌列触发。"""
+    # 场内基金主口径是交易所价格，不再展示“持仓估算 vs 净值”误差，避免和表格涨跌混淆
+    try:
+        from fund_watch import _is_exchange_fund
+        if _is_exchange_fund(code):
+            return ""
+    except Exception:
+        pass
     try:
         from fund_utils import get_est_error_summary
         s = get_est_error_summary(code)
