@@ -296,8 +296,9 @@ def _parse_real_time(code: str) -> tuple[float | None, str]:
     is_trading = is_trading_day(now.date())
     after_market = now.hour >= 15
 
-    # 场内 ETF/LOF：交易时段直接用交易所实时价格涨跌（与行情软件一致）
-    if is_trading and not after_market and (9, 30) <= (now.hour, now.minute) < (15, 0):
+    # 场内 ETF/LOF：优先用交易所价格（盘中实时价，收盘后为当日收盘价），
+    # 这样和行情软件一致；官方净值会有折溢价差异，不作为表格主口径。
+    if _is_exchange_fund(code):
         try:
             _ex = _estimate_exchange_fund(code)
             if _ex is not None:
