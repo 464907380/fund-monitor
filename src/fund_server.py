@@ -264,7 +264,7 @@ def _spawn_recommend() -> bool:
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # ── fund-table 缓存 ──
 _fund_table_cache: tuple[float, str] | None = None
-_FUND_TABLE_CACHE_TTL = 0  # 不缓存HTML，td始终实时获取
+_FUND_TABLE_CACHE_TTL = 5  # 首次/重复打开复用 5 秒；自动刷新带 fresh=1 仍强制重建
 # 推荐表缓存（用模块级 dict 避免 global 作用域问题）
 _recommend_table_cache: dict[str, tuple[float, str]] = {"data": None}
 _recommend_cache_ttl = _FUND_TABLE_CACHE_TTL
@@ -2052,7 +2052,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             if _trend and len(_trend) >= 55 and str(_trend[-1][0]) >= _trend_min_ok:
                                 row["_trend"] = _trend
                             else:
-                                _db_navs = _gtn(code)
+                                # 本地库有旧数据也先用（allow_stale），避免 35 只基金各拉 4 页 LSJZ；
+                                # 日期不新时由后台走势缓存预热/刷新补齐。
+                                _db_navs = _gtn(code, allow_stale=True)
                                 _rebuilt = _cps(_db_navs, 3) if _db_navs else None
                                 if _rebuilt and len(_rebuilt) >= 2 and str(_rebuilt[-1][0]) >= _trend_min_ok:
                                     row["_trend"] = _rebuilt
