@@ -209,9 +209,13 @@ _EXCHANGE_TTL = 5.0
 
 
 def _is_exchange_fund(code: str) -> bool:
-    """6 位场内基金代码：沪市 51/56/58、深市 15/16（ETF/LOF）。"""
+    """6 位场内 ETF 代码：沪市 51/56/58、深市 159。
+
+    注意：16xxxx 是 LOF（161725 等多为场外申购代码），不能因为能在场内交易
+    就当 ETF；否则会把场外基金错误标成「场内」。
+    """
     return bool(re.fullmatch(r"\d{6}", code or "")) and code.startswith(
-        ("50", "51", "56", "58", "15", "16"))
+        ("51", "56", "58", "159"))
 
 
 def _exchange_symbol(code: str) -> str:
