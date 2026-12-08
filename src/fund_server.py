@@ -466,7 +466,9 @@ def _exchange_price_navs(code: str) -> list | None:
     if mem and now - mem[0] < _TREND_FULL_TTL:
         return mem[1]
     from fund_stock_data import get_stock_detail, save_stock_detail
-    entry = get_stock_detail(code, "kline_price")
+    # 必须用前复权数据：ETF 份额拆分（如 159516）会让未复权收盘价一夜腰斩，
+    # 图上就会出现 -50% 的假跌。
+    entry = get_stock_detail(code, "kline_qfq")
     if entry and entry[1]:
         navs = entry[1]
         with _EXCHANGE_TREND_LOCK:
@@ -476,14 +478,18 @@ def _exchange_price_navs(code: str) -> list | None:
         from fund_watch import _exchange_symbol
         from fund_utils import fetch
         sym = _exchange_symbol(code)
-        url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-               f"CN_MarketData.getKLineData?symbol={sym}&scale=240&ma=no&datalen=1023")
+        url = (f"https://ifzq.gtimg.cn/appstock/app/fqkline/get?"
+               f"param={sym},day,,,1023,qfq")
         raw = fetch(url, timeout=get_timeout("sina_quote", 8))
         data = json.loads(raw)
-        navs = [{"d": str(p.get("day", ""))[:10], "v": float(p.get("close") or 0)}
-                for p in data if p.get("day") and p.get("close")]
+        rows = ((data.get("data") or {}).get(sym) or {}).get("qfqday") or []
+        navs = []
+        for row in rows:
+            if not row or len(row) < 3 or not row[0] or not row[2]:
+                continue
+            navs.append({"d": str(row[0])[:10], "v": float(row[2])})
         if navs:
-            save_stock_detail(code, "kline_price", navs)
+            save_stock_detail(code, "kline_qfq", navs)
             with _EXCHANGE_TREND_LOCK:
                 _EXCHANGE_TREND_MEM[code] = (now, navs)
             return navs
